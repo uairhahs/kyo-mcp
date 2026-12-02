@@ -130,3 +130,26 @@ async def test_refresh_reports_its_own_pass(capsys):
     assert await run(["refresh"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["written"] == 1 and report["indexed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_search_filters_by_type_and_matches_tags(capsys):
+    # pi's lesson recall: concepts of type "lesson" tagged with the repo name.
+    _, lesson, _ = await run_cli(
+        capsys,
+        "create_concept",
+        "stateVersion is set",
+        "Check modules/common/default.nix before reporting it missing",
+        "--type=lesson",
+        "--tag=isshin",
+        "--tag=audit",
+    )
+    await run_cli(capsys, "create_concept", "isshin", "The NixOS fleet repo")
+
+    code, out, _ = await run_cli(capsys, "search_concepts", "isshin", "--type=lesson")
+    assert code == 0
+    assert [c["id"] for c in out] == [lesson["concept_id"]]
+    assert out[0]["tags"] == ["isshin", "audit"]
+
+    _, none, _ = await run_cli(capsys, "search_concepts", "korin", "--type=lesson")
+    assert none == []

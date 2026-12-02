@@ -58,7 +58,7 @@ def _load_concept(concept_id: str) -> OKFConcept:
 
 def cmd_search_concepts(args: argparse.Namespace) -> Any:
     """Full-text search over concepts."""
-    results = query_catalog(search_term=" ".join(args.query))
+    results = query_catalog(type_filter=args.type, search_term=" ".join(args.query))
     if args.verified_only:
         results = [r for r in results if r.get("verified")]
     if args.limit and args.limit > 0:
@@ -85,6 +85,8 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
         "generated": {"by": GENERATOR, "at": now_iso()},
         "sources": [{"id": "kyo-cli", "resource": "kyo-cli"}],
     }
+    if args.tag:
+        concept_dict["tags"] = args.tag
     body = args.content or f"# {args.label}\n\n{args.summary}\n"
     saved = store.save_concept(concept_dict, body, create=True)
     return {
@@ -247,6 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--limit", type=int, default=10)
         p.add_argument("--verified-only", action="store_true")
+        p.add_argument("--type", default=None, help="Only concepts of this type")
         p.set_defaults(func=cmd_search_concepts)
 
     p = subparsers.add_parser("get_concept")
@@ -258,6 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("summary")
     p.add_argument("--content", default=None, help="Markdown body")
     p.add_argument("--type", default="concept")
+    p.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
     p.set_defaults(func=cmd_create_concept)
 
     p = subparsers.add_parser("create_link")
