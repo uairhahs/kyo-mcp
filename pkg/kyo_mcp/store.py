@@ -260,6 +260,37 @@ def _rebuild_links(db_path: Optional[Path]) -> int:
     return broken
 
 
+def _root_record(db_path: Optional[Path]) -> Path:
+    """The file beside the database naming the bundle it was indexed from."""
+    path = Path(db_path) if db_path is not None else db.default_db_path()
+    return path.expanduser().resolve().with_suffix(".bundle-root")
+
+
+def _check_bundle_root(root: Path, db_path: Optional[Path]) -> None:
+    """Refuse to refresh an index from a bundle other than its own.
+
+    Refresh removes every row whose file is gone, so a wrong bundle
+    directory (KYO_BUNDLE_DIR unset in a non-login shell falls back to an
+    empty default) would drop the whole index and tombstone every synced
+    memory for deletion. An index with no record yet (one from before this
+    check) adopts the bundle it is refreshed from.
+    """
+    record = _root_record(db_path)
+    if not record.exists():
+        return
+    recorded = record.read_text(encoding="utf-8").strip()
+    if recorded and recorded != str(root):
+        raise BundleMismatchError(
+            f"this index was built from the bundle {recorded}, not {root}; "
+            "set KYO_BUNDLE_DIR to that bundle, or delete "
+            f"{record} to rebuild the index from {root}"
+        )
+
+
+class BundleMismatchError(RuntimeError):
+    """The bundle directory looks like a different store than the index's."""
+
+
 def refresh(db_path: Optional[Path] = None) -> Dict[str, Any]:
     """Bring the index in line with the bundle. Returns what changed, plus
     files that couldn't be indexed (`errors`) and identity conflicts
@@ -267,6 +298,7 @@ def refresh(db_path: Optional[Path] = None) -> Dict[str, Any]:
     with _lock:
         root = bundle_dir(db_path)
         root.mkdir(parents=True, exist_ok=True)
+        _check_bundle_root(root, db_path)
         report: Dict[str, Any] = {
             "bundle": str(root),
             "written": 0,
@@ -388,6 +420,7 @@ def refresh(db_path: Optional[Path] = None) -> Dict[str, Any]:
         if parsed or report["removed"] or report["written"]:
             report["broken_links"] = _rebuild_links(db_path)
         report["pending_memory_deletions"] = len(db.list_pending_deletions(db_path))
+        _root_record(db_path).write_text(f"{root}\n", encoding="utf-8")
         return report
 
 

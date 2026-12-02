@@ -386,3 +386,25 @@ class TestUpgrade:
         store.refresh()
         assert frontmatter("kyo-a")["title"] == "Direct"
         assert db.get_concept_by_id("kyo-a")["file_stamp"]
+
+
+def test_refresh_refuses_a_bundle_the_index_was_not_built_from(tmp_path, monkeypatch):
+    # An unset KYO_BUNDLE_DIR falls back to an empty default bundle. That is
+    # the wrong directory, not every file deleted: the rows must survive.
+    save("kyo-kept", "Kept")
+    monkeypatch.setenv("KYO_BUNDLE_DIR", str(tmp_path / "elsewhere"))
+    with pytest.raises(store.BundleMismatchError, match="KYO_BUNDLE_DIR"):
+        store.refresh()
+    assert db.get_concept_by_id("kyo-kept")
+    assert db.list_pending_deletions() == []
+
+    monkeypatch.delenv("KYO_BUNDLE_DIR")
+    assert store.refresh()["removed"] == 0
+
+
+def test_an_index_without_a_record_adopts_its_bundle():
+    save("kyo-old", "Old")
+    record = store._root_record(None)
+    record.unlink()
+    store.refresh()
+    assert record.read_text().strip() == str(store.bundle_dir())
