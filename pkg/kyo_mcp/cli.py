@@ -195,7 +195,11 @@ async def cmd_materialize_from_hindsight(args: argparse.Namespace) -> Any:
 async def cmd_sync_all(args: argparse.Namespace) -> Any:
     """Sync all concepts; --verify first checks every synced node's Hindsight
     document and resubmits any that is missing or holds another version."""
-    return await _bridge().sync_all_concepts(verify=args.verify)
+    bridge = _bridge()
+    stats = await bridge.sync_all_concepts(verify=args.verify)
+    # Exit status stays 0 so callers keep the counts of a partial sync;
+    # last_error (null when all went well) says something failed.
+    return {**stats, "last_error": bridge.last_error}
 
 
 async def cmd_trigger_consolidation(args: argparse.Namespace) -> Any:

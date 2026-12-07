@@ -14,6 +14,7 @@ store, so no graph state is cached in memory; graph algorithms build a
 NetworkX view on demand.
 """
 
+import asyncio
 import functools
 import itertools
 import logging
@@ -65,10 +66,18 @@ def kyo_tool(fn):
 
     @functools.wraps(fn)
     async def refreshed(*args, **kwargs):
-        store.refresh()
+        await _blocking(store.refresh)
         return await fn(*args, **kwargs)
 
     return mcp.tool()(refreshed)
+
+
+async def _blocking(fn, *args, **kwargs):
+    """Run store or bundle work in a worker thread. It reads and writes
+    files and waits for the store's cross-process lock, which can take a
+    while when another process holds it; on the event loop that would
+    stall every other client of an HTTP server."""
+    return await asyncio.to_thread(fn, *args, **kwargs)
 
 
 def build_graph(db_path: Optional[Path] = None) -> nx.MultiDiGraph:
@@ -125,8 +134,11 @@ async def create_kyo_node(
     markdown_body = body or f"# {title}\n\n{description}\n"
 
     # create=True: an id collision must fail, never overwrite.
-    saved = store.save_concept(
-        okf_schema.model_dump(mode="python"), markdown_body, create=True
+    saved = await _blocking(
+        store.save_concept,
+        okf_schema.model_dump(mode="python"),
+        markdown_body,
+        create=True,
     )
     file = store.concept_file(saved["bundle_path"])
     return (
@@ -180,6 +192,8 @@ async def update_kyo_node(
     body: Optional[str] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
+    Pass an empty string for resource_uri or stale_after to remove it, and
+    an empty list for tags to remove them all.
 
     The `generated` stamp is refreshed, since the content was re-produced.
     Verification history is kept.
@@ -188,18 +202,21 @@ async def update_kyo_node(
     requested = {
         "title": title,
         "description": description,
-        "resource": {"uri": resource_uri} if resource_uri else None,
         "type": concept_type,
         "tags": tags,
         "status": status,
-        "stale_after": stale_after,
     }
     changes: Dict[str, Any] = {k: v for k, v in requested.items() if v is not None}
+    # None leaves these unchanged; "" clears them.
+    if resource_uri is not None:
+        changes["resource"] = {"uri": resource_uri} if resource_uri else None
+    if stale_after is not None:
+        changes["stale_after"] = stale_after or None
     if not changes and body is None:
         raise ToolError("Nothing to update: pass at least one field.")
     changes["generated"] = {"by": GENERATOR, "at": now_iso()}
 
-    updated = store.update_concept(node_id, changes, body=body)
+    updated = await _blocking(store.update_concept, node_id, changes, body=body)
     if updated is None:
         raise ToolError(f"Node {node_id} not found in catalogue.")
     return f"Node {node_id} updated ({updated['title']})"
@@ -224,7 +241,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
         raise ToolError(f"Node {node_id} not found in catalogue.")
     if local_only:
         if node is not None:
-            store.delete_concept(node_id, tombstone=False)
+            await _blocking(store.delete_concept, node_id, tombstone=False)
         clear_pending_deletion(node_id)
         return f"Node {node_id} deleted locally; its synced memories were kept"
 
@@ -240,7 +257,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     clear_pending_deletion(node_id)
     if node is None:
         return f"Removed the synced memories of {node_id}, already gone from the catalogue ({remote})"
-    store.delete_concept(node_id, tombstone=False)
+    await _blocking(store.delete_concept, node_id, tombstone=False)
     return f"Node {node_id} deleted ({remote})"
 
 
@@ -252,7 +269,7 @@ async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> 
     if missing:
         raise ToolError(f"Node(s) not found in catalogue: {', '.join(missing)}")
 
-    store.add_link(source_id, target_id, relation_type)
+    await _blocking(store.add_link, source_id, target_id, relation_type)
     return f"Linked {source_id} -> {target_id} ({relation_type})"
 
 
@@ -263,7 +280,9 @@ async def unlink_kyo_nodes(
     """Remove the link(s) from source to target. Without relation_type,
     every relation between the two (in that direction) is removed. A link
     written in the source's body text stays until the body is edited."""
-    removed, in_body = store.remove_link(source_id, target_id, relation_type)
+    removed, in_body = await _blocking(
+        store.remove_link, source_id, target_id, relation_type
+    )
     note = (
         f"; {source_id}'s body still links to {target_id}, so a "
         "'references' link remains until that text is edited"
@@ -314,9 +333,13 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
 
     steps = [f"{path[0]} ({graph.nodes[path[0]]['title']})"]
     for a, b in itertools.pairwise(path):
-        edges = graph.get_edge_data(a, b) or graph.get_edge_data(b, a) or {}
+        # With directed=False a step may follow a link backwards: draw the
+        # arrow the way the link actually points.
+        forward = graph.get_edge_data(a, b)
+        edges = forward or graph.get_edge_data(b, a) or {}
         relation = next(iter(edges.values()), {}).get("type", "?")
-        steps.append(f"  -[{relation}]-> {b} ({graph.nodes[b]['title']})")
+        arrow = f"-[{relation}]->" if forward else f"<-[{relation}]-"
+        steps.append(f"  {arrow} {b} ({graph.nodes[b]['title']})")
     return "\n".join(steps)
 
 
@@ -413,7 +436,8 @@ async def verify_kyo_node(
     actor = answer.data.reviewer.strip().removeprefix("human:")
     if not actor:
         raise ToolError("Not verified: no reviewer name was given.")
-    if not store.verify_concept(node_id, {"by": actor, "at": now_iso()}):
+    event = {"by": actor, "at": now_iso()}
+    if not await _blocking(store.verify_concept, node_id, event):
         raise ToolError(f"Node {node_id} not found in catalogue.")
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
@@ -617,7 +641,9 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
             f"{stats['deletions_failed']})\n"
         )
     if bridge.last_error:
-        output += f"  Last error: {bridge.last_error}\n"
+        # Some of it failed: report the counts as an error, so the caller
+        # can't take a partial sync for a complete one.
+        raise ToolError(output + f"  Last error: {bridge.last_error}\n")
     return output
 
 
@@ -639,7 +665,7 @@ async def export_okf_bundle(out_dir: str, overwrite: bool = False) -> str:
     deterministic, so an unchanged catalogue exports to identical files.
     """
     try:
-        result = export_bundle(out_dir, overwrite=overwrite)
+        result = await _blocking(export_bundle, out_dir, overwrite=overwrite)
     except BundleError as e:
         raise ToolError(str(e)) from e
     validation = result["validation"]
@@ -661,7 +687,7 @@ async def import_okf_bundle(bundle_dir: str) -> str:
     replaces that concept. Conflicting files and files that aren't concept
     documents are skipped and reported. Broken links are kept as text."""
     try:
-        result = import_bundle(bundle_dir)
+        result = await _blocking(import_bundle, bundle_dir)
     except BundleError as e:
         raise ToolError(str(e)) from e
     output = (
@@ -707,7 +733,7 @@ async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
     on purpose, pass allow_mass_removal=True to remove their nodes (their
     synced memories are then deleted on the next sync)."""
     try:
-        report = store.refresh(allow_mass_removal=allow_mass_removal)
+        report = await _blocking(store.refresh, allow_mass_removal=allow_mass_removal)
     except store.MassRemovalError as e:
         raise ToolError(str(e)) from e
     output = (
@@ -741,7 +767,7 @@ async def validate_okf_bundle(bundle_dir: str) -> str:
     concept file has YAML frontmatter with a non-empty `type`, and any
     index.md / log.md follows §8 / §9. Warnings are soft guidance."""
     try:
-        result = validate_bundle(bundle_dir)
+        result = await _blocking(validate_bundle, bundle_dir)
     except BundleError as e:
         raise ToolError(str(e)) from e
     verdict = "conformant" if result["conformant"] else "NOT conformant"

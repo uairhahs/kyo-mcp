@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from kyo_mcp import store
-from kyo_mcp.bundle_format import strip_links_block
+from kyo_mcp.bundle_format import is_valid_kyo_id, strip_links_block
 from kyo_mcp.common import GENERATOR, now_iso
 from kyo_mcp.database import (
     clear_hindsight_operation,
@@ -739,8 +739,12 @@ class BridgeLayer:
                 stats["touched"] += 1
                 continue
 
-            memory_id = result.get("id") or _content_hash(text)
+            memory_id = str(result.get("id") or _content_hash(text))
             new_id = f"kyo-recall-{memory_id[:12]}"
+            if not is_valid_kyo_id(new_id):
+                # Hindsight's ids are UUIDs; anything else is hashed, so
+                # the id stays stable across recalls and valid on disk.
+                new_id = f"kyo-recall-{_content_hash(memory_id)[:12]}"
 
             # Already materialized by an earlier call (same Hindsight
             # memory id, deterministic new_id): touch it rather than
@@ -763,7 +767,11 @@ class BridgeLayer:
                     {"id": result.get("id") or new_id, "resource": "hindsight"}
                 ],
             }
-            store.save_concept(concept_dict, text, db_path=self.db_path)
+            # A file write under the store's cross-process lock: off the
+            # event loop, like Mnemosyne's calls.
+            await asyncio.to_thread(
+                store.save_concept, concept_dict, text, db_path=self.db_path
+            )
             stats["created"] += 1
 
         return stats

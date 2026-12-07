@@ -541,6 +541,10 @@ def save_concept(
         concept = OKFConcept.model_validate(concept_dict)
         if not concept.id:
             raise ValueError("Concept id is required")
+        if not is_valid_kyo_id(concept.id):
+            # Refresh would index the file under a path-derived id instead,
+            # so this id would never be found again.
+            raise ValueError(f"Invalid concept id {concept.id!r}")
         existing = db.get_concept_by_id(concept.id, db_path=db_path)
         if existing and create:
             raise db.ConceptExistsError(f"Concept {concept.id} already exists")

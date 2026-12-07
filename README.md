@@ -95,7 +95,7 @@ kyo/
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `create_kyo_node`             | Create an OKF node (status, `stale_after`, sources, body)                                                          |
 | `get_kyo_node`                | Get a node as an OKF markdown bundle file or as Turtle RDF                                                         |
-| `update_kyo_node`             | Update some fields of a node, keeping its verification history                                                     |
+| `update_kyo_node`             | Update some fields of a node, keeping its verification history; `""` clears a field                                |
 | `delete_kyo_node`             | Delete a node, its links, and its synced memories                                                                  |
 | `link_kyo_nodes`              | Connect two nodes with a directed, typed edge                                                                      |
 | `unlink_kyo_nodes`            | Remove links between two nodes                                                                                     |
