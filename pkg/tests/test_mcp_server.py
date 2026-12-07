@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import tests.hindsight_fixtures as hindsight
 from kyo_mcp.bridge import BridgeLayer
-from kyo_mcp.common import GENERATOR
+from kyo_mcp.common import GENERATOR, is_stale
 from kyo_mcp.database import get_concept_by_id
 from kyo_mcp.mcp_server import (
     VerificationConfirmation,
@@ -16,7 +16,6 @@ from kyo_mcp.mcp_server import (
     get_kyo_node,
     get_node_links,
     get_node_trust_status,
-    is_stale,
     link_kyo_nodes,
     search_knowledge,
     trigger_reflection,
@@ -81,7 +80,7 @@ class TestCreateKyoNode:
     async def test_stale_after_is_persisted(self):
         """Regression: stale_after used to be silently dropped on save."""
         node_id = await make_node("Fresh Until", stale_after="2030-01-01")
-        assert get_concept_by_id(node_id)["stale_after"] == "2030-01-01T00:00:00Z"
+        assert get_concept_by_id(node_id)["stale_after"] == "2030-01-01"
 
     @pytest.mark.asyncio
     async def test_ids_are_unique_across_processes(self):
@@ -100,7 +99,7 @@ class TestGetKyoNode:
         node_id = await make_node("Doc Node", tags=["a"], stale_after="2030-01-01")
         md = await get_kyo_node(node_id)
         assert md.startswith("---\ntype: concept\n")
-        assert "stale_after: '2030-01-01T00:00:00Z'" in md
+        assert "stale_after: '2030-01-01'" in md
         assert f"by: {GENERATOR}" in md
 
     @pytest.mark.asyncio
@@ -138,11 +137,22 @@ class TestUpdateAndDelete:
         assert node["description"] == "Test"
 
     @pytest.mark.asyncio
-    async def test_update_keeps_verification(self):
+    async def test_update_keeps_verification_history(self):
         node_id = await make_node("Verified Then Edited")
         await verify_kyo_node(node_id, confirmed("alice"))
-        await update_kyo_node(node_id, description="Edited")
+        await update_kyo_node(node_id, tags=["metadata", "only"])
         assert "Human-Reviewed" in await get_node_trust_status(node_id)
+
+        # OKF v0.3 §5.3: after a content change the review is history, not
+        # a current review; alice never read the new text.
+        with patch("kyo_mcp.mcp_server.now_iso", return_value="2999-01-01T00:00:00Z"):
+            await update_kyo_node(node_id, description="Edited")
+        status = await get_node_trust_status(node_id)
+        assert "Trust Tier: Unverified" in status
+        assert "earlier review(s) predate the last change" in status
+        assert [v["by"] for v in get_concept_by_id(node_id)["verified"]] == [
+            "human:alice"
+        ]
 
     @pytest.mark.asyncio
     async def test_update_nothing(self):
@@ -235,7 +245,8 @@ class TestSearchKnowledge:
         for i in range(5):
             await make_node(f"Many {i}")
         result = await search_knowledge(search_term="Many", limit=2)
-        assert "Found 2 result(s)" in result
+        # The total counts every match; the limit cuts what is shown.
+        assert "Found 5 result(s)" in result and "showing 2" in result
 
 
 class TestLinks:
@@ -371,4 +382,5 @@ class TestIsStale:
         assert is_stale(None) is False
         assert is_stale("2000-01-01") is True
         assert is_stale("2999-01-01T00:00:00Z") is False
-        assert is_stale("not a date") is False
+        # OKF v0.3 §5.5: a value that doesn't parse is never fresh.
+        assert is_stale("not a date") is True

@@ -1,7 +1,7 @@
-"""OKF v0.2 bundle tools (export, import, validate) and the shared format
+"""OKF v0.3 bundle tools (export, import, validate) and the shared format
 helpers. Section references (§) are to docs/SPEC.md. The fixtures under
-tests/fixtures/okf/ are Google's sample bundles, copied unmodified (see
-docs/THIRD_PARTY.md)."""
+tests/fixtures/okf/ are the specification's sample bundles, copied
+unmodified (see docs/THIRD_PARTY.md)."""
 
 import json
 import shutil
@@ -23,8 +23,10 @@ from kyo_mcp.bundle_format import (
     concept_files,
     is_valid_bundle_path,
     path_derived_id,
+    path_field_values,
     relative_link,
     resolve_link,
+    resolve_path_field,
     strip_links_block,
     suggested_path,
 )
@@ -149,20 +151,18 @@ class TestExport:
         result = export_bundle(str(tmp_path / "b"))
         assert result["concepts"] == 0 and result["validation"]["conformant"]
         frontmatter, _ = parse_frontmatter((tmp_path / "b" / "index.md").read_text())
-        assert frontmatter == {"okf_version": "0.2"}
+        assert frontmatter == {"okf_version": "0.3"}
 
     def test_copies_the_store_byte_for_byte(self, tmp_path):
         save("kyo-a", "Alpha", "Playbook", description="First.")
         save("kyo-b", "Beta", "Metric")
         store.add_link("kyo-a", "kyo-b", "measures")
         result = export_bundle(str(tmp_path / "b"))
-        assert result["validation"] == {
-            "conformant": True,
-            "okf_version": "0.2",
-            "concepts": 2,
-            "errors": [],
-            "warnings": [],
-        }
+        validation = result["validation"]
+        assert validation["conformant"] and validation["okf_version"] == "0.3"
+        assert validation["declared_version"] == "0.3"
+        assert validation["concepts"] == 2
+        assert validation["errors"] == validation["warnings"] == []
         assert concept_bytes(tmp_path / "b") == concept_bytes(store.bundle_dir())
 
     def test_index_files(self, tmp_path):
@@ -173,7 +173,7 @@ class TestExport:
         root_fm, root_body = parse_frontmatter(
             (tmp_path / "b" / "index.md").read_text()
         )
-        assert root_fm == {"okf_version": "0.2"}
+        assert root_fm == {"okf_version": "0.3"}
         assert "* [playbook](playbook/)" in root_body
         sub = (tmp_path / "b" / "playbook" / "index.md").read_text()
         assert not sub.startswith("---")
@@ -254,10 +254,15 @@ class TestUpstreamInterop:
         ids = {r["bundle_path"]: r["id"] for r in db.query_catalog()}
         edges = set()
         for file, path in concept_files(FIXTURES / bundle):
-            _, body = parse_frontmatter(file.read_text())
-            for href in body_link_targets(body):
-                target = resolve_link(href, path)
-                if target in ids:
+            frontmatter, body = parse_frontmatter(file.read_text())
+            # §6.4: links, and path fields that resolve to a concept.
+            targets = [resolve_link(href, path) for href in body_link_targets(body)]
+            targets += [
+                resolve_path_field(value, path, ids.__contains__, False)
+                for _, value in path_field_values(frontmatter)
+            ]
+            for target in targets:
+                if target in ids and target != path:
                     edges.add((ids[path], ids[target]))
         assert edges
         assert {
@@ -328,7 +333,7 @@ class TestImport:
         updated = store.update_concept(row["id"], {"title": "Events (edited)"})
         assert updated["title"] == "Events (edited)"
         assert updated["id"] == row["id"]
-        assert "kyo_id: " + row["id"] in store.read_concept_file(row["id"])
+        assert "x-kyo-id: " + row["id"] in store.read_concept_file(row["id"])
 
     def test_conflicting_path_is_skipped(self, tmp_path):
         save("kyo-mine", "X", "t")  # store path t/x
@@ -404,58 +409,99 @@ class TestImport:
 
 
 class TestValidate:
+    """Validation is the specification's own validator (vendored), so these
+    pin how Kyo reports it, not every rule."""
+
     @pytest.mark.parametrize(
-        "text, rule",
+        "text, code",
         [
-            ("# no frontmatter\n", "§11.1"),
-            ("---\ntype: [unclosed\n---\n", "§11.1"),
-            ("---\n- a list\n---\n", "§11.1"),
-            ("---\ntitle: no type\n---\n", "§11.2"),
-            ("---\ntype: ''\n---\n", "§11.2"),
-            ("---\ntype: 42\n---\n", "§11.2"),
+            ("---\ntype: [unclosed\n---\n", "E002"),
+            ("---\n- a list\n---\n", "E002"),
+            ("---\ntype: t\ntype: u\n---\n", "E007"),  # §4: no duplicate keys
         ],
     )
-    def test_concept_errors(self, tmp_path, text, rule):
+    def test_concept_errors(self, tmp_path, text, code):
         result = validate_bundle(make_bundle(tmp_path, {"c.md": text}))
         assert not result["conformant"]
-        assert [e["rule"] for e in result["errors"]] == [rule]
+        assert [e["code"] for e in result["errors"]] == [code]
+        assert set(result["errors"][0]) == {"path", "line", "code", "message"}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "# no frontmatter\n",
+            "---\ntitle: no type\n---\n",
+            "---\ntype: ''\n---\n",
+            "---\ntype: 42\n---\n",
+        ],
+    )
+    def test_markdown_without_type_is_not_a_concept(self, tmp_path, text):
+        # §3.2: a README and the like; validators warn, the bundle is fine.
+        result = validate_bundle(make_bundle(tmp_path, {"c.md": text}))
+        assert result["conformant"] and result["concepts"] == 0
+        assert "W120" in [w["code"] for w in result["warnings"]]
 
     def test_minimal_concept_is_conformant(self, tmp_path):
         result = validate_bundle(make_bundle(tmp_path, {"c.md": "---\ntype: t\n---\n"}))
         assert result["conformant"] and result["concepts"] == 1
+        # §8.1: no root index.md declaring okf_version.
+        assert [w["code"] for w in result["warnings"]] == ["W125"]
 
     def test_index_rules(self, tmp_path):
         root = make_bundle(
             tmp_path,
             {
-                "index.md": "---\nokf_version: '0.2'\ntitle: nope\n---\n# A\n",
-                "sub/index.md": "---\nokf_version: '0.2'\n---\n# B\n",
+                # §8.1: bundle metadata on the root index is v0.3.
+                "index.md": "---\nokf_version: '0.3'\ntitle: Mine\nlicense: MIT\n---\n# A\n",
+                "sub/index.md": "---\nokf_version: '0.3'\n---\n# B\n",
                 "ok/index.md": "# Fine\n\n* [x](x.md) - y\n",
             },
         )
-        errors = validate_bundle(root)["errors"]
-        assert {(e["path"], e["rule"]) for e in errors} == {
-            ("index.md", "§8"),
-            ("sub/index.md", "§8"),
-        }
+        result = validate_bundle(root)
+        assert result["declared_version"] == "0.3"
+        assert [(e["path"], e["code"]) for e in result["errors"]] == [
+            ("sub/index.md", "E004")
+        ]
 
     def test_log_rules(self, tmp_path):
         root = make_bundle(
             tmp_path,
             {
+                "index.md": "---\nokf_version: '0.3'\n---\n",
                 "log.md": "# Log\n\n## 2026-05-01\n* a\n\n## 2026-06-01\n* b\n",
-                "bad/log.md": "# Log\n\n## May 2026\n* a\n\n## 2026-02-30\n* b\n",
+                "bad/log.md": "# Log\n\n## May 2026\n* a\n",
+                "fm/log.md": "---\ntitle: no\n---\n# Log\n",
             },
         )
         result = validate_bundle(root)
-        assert [e["path"] for e in result["errors"]] == ["bad/log.md", "bad/log.md"]
-        assert [w["path"] for w in result["warnings"]] == ["log.md"]  # not newest first
+        assert sorted((e["path"], e["code"]) for e in result["errors"]) == [
+            ("bad/log.md", "E005"),
+            ("fm/log.md", "E006"),  # §9: log.md has no frontmatter
+        ]
+        assert [(w["path"], w["code"]) for w in result["warnings"]] == [
+            ("log.md", "W118")  # not newest first
+        ]
 
     def test_broken_links_are_warnings(self, tmp_path):
-        root = make_bundle(tmp_path, {"a.md": "---\ntype: t\n---\n[x](/gone.md)\n"})
+        root = make_bundle(
+            tmp_path,
+            {
+                "index.md": "---\nokf_version: '0.3'\n---\n",
+                "a.md": "---\ntype: t\n---\n[x](/gone.md)\n",
+            },
+        )
         result = validate_bundle(root)
         assert result["conformant"]
-        assert [w["rule"] for w in result["warnings"]] == ["§6.1"]
+        assert [(w["code"], w["line"]) for w in result["warnings"]] == [("W115", 4)]
+
+    def test_outdated_review_is_reported(self, tmp_path):
+        text = (
+            "---\ntype: t\n"
+            "generated: {by: agent/x, at: '2026-06-02T00:00:00Z'}\n"
+            "verified: {by: 'human:a', at: '2026-06-01T00:00:00Z'}\n---\n"
+        )
+        result = validate_bundle(make_bundle(tmp_path, {"a.md": text}))
+        assert [i["code"] for i in result["info"]] == ["I204"]
 
     def test_hidden_directories_are_ignored(self, tmp_path):
         root = make_bundle(
@@ -490,7 +536,7 @@ class TestInterfaces:
         assert "Imported 9 concept(s)" in await import_okf_bundle(str(tmp_path / "ga4"))
         exported = await export_okf_bundle(str(tmp_path / "out"))
         assert "Exported 9 concept(s)" in exported and "conformant: yes" in exported
-        assert "conformant with OKF v0.2" in await validate_okf_bundle(
+        assert "conformant with OKF v0.3" in await validate_okf_bundle(
             str(tmp_path / "out")
         )
         with pytest.raises(ToolError, match="pass overwrite"):
@@ -508,7 +554,12 @@ class TestInterfaces:
     async def test_cli(self, tmp_path, capsys):
         assert await cli_run(["validate_bundle", str(FIXTURES / "ga4")]) == 0
         assert json.loads(capsys.readouterr().out)["conformant"] is True
-        bad = make_bundle(tmp_path / "bad", {"c.md": "# none\n"})
+        readme = make_bundle(tmp_path / "readme", {"c.md": "# none\n"})
+        assert await cli_run(["validate_bundle", readme]) == 0  # W120 only
+        capsys.readouterr()
+        assert await cli_run(["validate_bundle", "--strict", readme]) == 1
+        assert "finding(s)" in capsys.readouterr().err
+        bad = make_bundle(tmp_path / "bad", {"log.md": "---\na: b\n---\n"})
         assert await cli_run(["validate_bundle", bad]) == 1
         assert "conformance error" in capsys.readouterr().err
         assert await cli_run(["import_bundle", str(FIXTURES / "ga4")]) == 0

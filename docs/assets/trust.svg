@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="title desc">
+  <title id="title">A review counts only until the content changes</title>
+  <desc id="desc">A timeline of one concept. Created by an agent: unverified. Reviewed by human:alice: human-reviewed. Tags changed: still human-reviewed. An agent rewrites the body, moving generated.at past the review: unverified again, with the review kept as history.</desc>
+  <defs>
+    <radialGradient id="paper" cx="0.5" cy="0.4" r="0.8">
+      <stop offset="0" stop-color="#f8f3e8"/>
+      <stop offset="1" stop-color="#ece3cf"/>
+    </radialGradient>
+    <style>
+      .serif { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; }
+      .mono { font-family: "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+    </style>
+  </defs>
+  <rect width="1280" height="340" rx="20" fill="url(#paper)"/>
+  <rect x="1" y="1" width="1278" height="338" rx="19" fill="none" stroke="#d8ccb3" stroke-width="2"/>
+
+  <text x="64" y="66" class="serif" font-size="30" fill="#2e2b27">A review counts only until the content changes</text>
+  <text x="64" y="98" class="serif" font-size="18" font-style="italic" fill="#7a7062">OKF v0.3 §5.3: the trust tier comes from reviews made at or after generated.at</text>
+
+  <!-- the thread: plain while unverified, gold while a review counts -->
+  <line x1="64" y1="178" x2="1216" y2="178" stroke="#cfc4b0" stroke-width="4" stroke-linecap="round"/>
+  <line x1="430" y1="178" x2="978" y2="178" stroke="#c9a24e" stroke-width="6" stroke-linecap="round"/>
+
+  <g class="serif" font-size="17" font-style="italic" text-anchor="middle">
+    <text x="262" y="154" fill="#9a9081">unverified</text>
+    <text x="704" y="154" fill="#8a6d3b">human-reviewed</text>
+    <text x="1100" y="154" fill="#9a9081">unverified</text>
+  </g>
+
+  <!-- events -->
+  <circle cx="124" cy="178" r="9" fill="#f8f3e8" stroke="#2e2b27" stroke-width="2.5"/>
+  <g transform="translate(430,178) rotate(-6)">
+    <rect x="-15" y="-15" width="30" height="30" rx="4" fill="#5f7f4f"/>
+    <path d="M -7,0 l 4.5,5.5 l 10,-11" stroke="#f8f3e8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <circle cx="704" cy="178" r="6" fill="#8a6d3b"/>
+  <circle cx="978" cy="178" r="9" fill="#2e2b27"/>
+
+  <g class="serif" font-size="19" fill="#2e2b27" text-anchor="middle">
+    <text x="124" y="226">an agent creates it</text>
+    <text x="430" y="226">alice reviews it</text>
+    <text x="704" y="226">its tags change</text>
+    <text x="978" y="226">an agent rewrites the body</text>
+  </g>
+  <g class="mono" font-size="13" fill="#8a6d3b" text-anchor="middle">
+    <text x="124" y="252">generated.at 10:12</text>
+    <text x="430" y="252">human:alice 15:40</text>
+    <text x="704" y="252">generated.at unchanged</text>
+    <text x="978" y="252">generated.at 18:05</text>
+  </g>
+  <g class="serif" font-size="15" font-style="italic" fill="#7a7062" text-anchor="middle">
+    <text x="704" y="284">tags, status and dates aren't content,</text>
+    <text x="704" y="304">so the review still counts</text>
+    <text x="978" y="284">alice never read the new text;</text>
+    <text x="978" y="304">her review is kept, as history</text>
+  </g>
+</svg>

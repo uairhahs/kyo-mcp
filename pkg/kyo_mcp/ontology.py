@@ -1,5 +1,5 @@
 """
-Lightweight ontology annotations for OKF v0.2.
+Lightweight ontology annotations for OKF concepts (the x-kyo-ontology key).
 
 Provides minimal ontology support without requiring RDFLib dependency.
 Maps OKF types to classes that actually exist in standard vocabularies

@@ -1,11 +1,15 @@
 """
-Core types for kyo-mcp, modelling the Open Knowledge Format (OKF) v0.2.
+Core types for kyo-mcp, modelling the Open Knowledge Format (OKF) v0.3.
 
 Section references (§) are to docs/SPEC.md, vendored from
-GoogleCloudPlatform/knowledge-catalog okf/SPEC.md. A concept document is
-YAML frontmatter plus a markdown body (§4). `OKFConcept.to_markdown` and
+open-knowledge-format/open-knowledge-format. A concept document is YAML
+frontmatter plus a markdown body (§4). `OKFConcept.to_markdown` and
 `OKFConcept.from_markdown` convert between the two, and round-trip
 losslessly: parse(to_markdown(c)) == c.
+
+Reading follows the consumer rules of §11.2: a value that is null, empty,
+or of an unexpected shape never rejects a concept. Only a missing `type`
+does, since without one a file is not a concept (§3.2).
 """
 
 import datetime
@@ -13,45 +17,77 @@ import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import yaml
+from kyo_mcp.common import parse_instant
 from kyo_mcp.ontology import OntologyAnnotation
 from pydantic import BaseModel, ConfigDict, field_validator
 
+# The statuses Kyo's tools write (§5.4). A file may carry any other value:
+# it is kept as written, and is not current knowledge.
 ConceptStatus = Literal["draft", "stable", "deprecated"]
+STATUSES = ("draft", "stable", "deprecated")
 
-# Frontmatter key carrying Kyo's own node id. OKF's concept ID is the file's
-# path in a bundle (§2), so Kyo's opaque id travels as a producer extension
-# key (§4.1) rather than claiming the meaning of an OKF id.
-KYO_ID_KEY = "kyo_id"
+# Kyo's own frontmatter keys. OKF's concept ID is the file's path in a
+# bundle (§2), so Kyo's opaque node id, its typed links and its ontology
+# annotations travel as producer extension keys, named `x-<producer>-<name>`
+# as §4.1 asks. Kyo 0.2 wrote them without the prefix; those names are
+# still read, and a file is moved to the new names when Kyo next writes it.
+KYO_ID_KEY = "x-kyo-id"
+KYO_ONTOLOGY_KEY = "x-kyo-ontology"
+LEGACY_KEYS = {"kyo_id": KYO_ID_KEY, "ontology": KYO_ONTOLOGY_KEY}
 
-_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NAIVE_DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?$")
+
+
+def blank(value: Any) -> bool:
+    """§11.2: null, an empty string, and an empty list mean an absent key."""
+    return value is None or value == "" or value == [] or value == {}
 
 
 def normalize_instant(value: Any) -> Any:
-    """Coerce a timestamp to the form §5 requires: an ISO 8601 datetime with
-    an explicit UTC offset. A bare date becomes midnight UTC, and a naive
-    datetime is read as UTC. Values that already carry an offset are kept
-    exactly as written, so a conformant document round-trips byte-for-byte.
-    Unparseable values are kept too: consumers must not reject a document
-    over an optional field (§11)."""
+    """A timestamp as written, with one repair: a date-time without an
+    offset, which §5 does not allow, is read as UTC and gets a `Z`. Both
+    valid forms (a date-time with an offset, and a date) are kept exactly,
+    so a conformant document round-trips byte for byte. Anything else is
+    kept too: consumers must not reject a document over it (§11.2)."""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        value = value.isoformat()
     if not isinstance(value, str):
         return value
     text = value.strip()
-    if _DATE_ONLY.match(text):
-        return f"{text}T00:00:00Z"
-    try:
-        parsed = datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return value
-    return f"{text}Z" if parsed.tzinfo is None else text
+    if _NAIVE_DATE_TIME.match(text):
+        return f"{text}Z"
+    return value
+
+
+def _as_text(value: Any) -> Any:
+    """A scalar that YAML read as a number, boolean or date, as text. The
+    spec asks producers to quote such values (§4); a consumer reads them."""
+    if isinstance(value, (bool, int, float, datetime.date)):
+        return str(value).lower() if isinstance(value, bool) else str(value)
+    return value
+
+
+def _as_list(value: Any) -> List[Any]:
+    """§11.2: one item stands for a list of one; blank means none."""
+    if blank(value):
+        return []
+    return value if isinstance(value, list) else [value]
 
 
 class GeneratedInfo(BaseModel):
-    """§5.2 `generated`: how the current content was produced."""
+    """§5.2 `generated`: how the current content was produced. `by` is
+    required by the spec; a mapping without it is kept as written and
+    ignored (§11.2)."""
 
     model_config = ConfigDict(extra="allow")
 
-    by: str  # an actor (§7), e.g. "kyo-mcp/0.2.0"
-    at: Optional[str] = None  # ISO 8601 datetime with offset
+    by: Optional[str] = None  # an actor (§7), e.g. "kyo-mcp/0.3.0"
+    at: Optional[str] = None  # the last meaningful change to the content
+
+    @field_validator("by", "at", mode="before")
+    @classmethod
+    def _text(cls, value: Any) -> Any:
+        return _as_text(value)
 
     @field_validator("at")
     @classmethod
@@ -60,12 +96,18 @@ class GeneratedInfo(BaseModel):
 
 
 class VerificationEntry(BaseModel):
-    """§5.2 `verified`: a single verification event."""
+    """§5.2 `verified`: one verification event. An event without both `by`
+    and `at` is kept as written, and doesn't count (§5.2)."""
 
     model_config = ConfigDict(extra="allow")
 
-    by: str
+    by: Optional[str] = None
     at: Optional[str] = None
+
+    @field_validator("by", "at", mode="before")
+    @classmethod
+    def _text(cls, value: Any) -> Any:
+        return _as_text(value)
 
     @field_validator("at")
     @classmethod
@@ -75,16 +117,24 @@ class VerificationEntry(BaseModel):
 
 class ProvenanceSource(BaseModel):
     """§5.1 `sources`: a material a concept derives from, with its optional
-    credibility signals. Unknown keys on an entry are kept (§4.1)."""
+    credibility signals. Unknown keys on an entry are kept (§4.1), and so
+    is an entry without its required `resource`, which consumers ignore."""
 
     model_config = ConfigDict(extra="allow")
 
     id: Optional[str] = None
-    resource: str
+    resource: Optional[str] = None
     title: Optional[str] = None
     author: Optional[str] = None
-    usage_count: Optional[int] = None
+    usage_count: Optional[Any] = None  # a count; kept as written if not one
     last_modified: Optional[str] = None
+
+    @field_validator(
+        "id", "resource", "title", "author", "last_modified", mode="before"
+    )
+    @classmethod
+    def _text(cls, value: Any) -> Any:
+        return _as_text(value)
 
     @field_validator("last_modified")
     @classmethod
@@ -92,19 +142,45 @@ class ProvenanceSource(BaseModel):
         return normalize_instant(value)
 
 
-def trust_tier(verified: Any) -> str:
-    """Derive the §5.3 trust tier from a concept's `verified` entries: any
-    `human:` actor wins, any other verifier means machine-confirmed, and no
-    verification at all means unverified. Accepts a bare mapping as a
-    one-element list (§5.2)."""
-    if isinstance(verified, dict):
-        verified = [verified]
-    entries = [v for v in verified or [] if isinstance(v, dict)]
-    if any(str(v.get("by", "")).startswith("human:") for v in entries):
+TrustTier = Literal["Unverified", "Machine-Confirmed", "Human-Reviewed"]
+
+
+def _event_field(event: Any, key: str) -> Any:
+    if isinstance(event, BaseModel):
+        return getattr(event, key, None)
+    return event.get(key) if isinstance(event, dict) else None
+
+
+def current_verifications(verified: Any, generated: Any = None) -> List[Any]:
+    """The verification events that count (§5.3): those with both `by` and
+    `at`, made at or after `generated.at`. When there is no `generated.at`
+    to compare with, every complete event is current."""
+    generated_at = parse_instant(_event_field(generated, "at"))
+    current = []
+    for event in _as_list(verified):
+        by, at = _event_field(event, "by"), parse_instant(_event_field(event, "at"))
+        if blank(by) or at is None:
+            continue
+        if generated_at is None or at >= generated_at:
+            current.append(event)
+    return current
+
+
+def trust_tier(verified: Any, generated: Any = None) -> TrustTier:
+    """The §5.3 trust tier, from current verification events only: one by a
+    `human:` actor makes the concept human-reviewed, others make it
+    machine-confirmed, and none leaves it unverified. A review made before
+    the content last changed doesn't count, since the reviewer never read
+    the new text. Accepts a bare mapping as a list of one (§5.2)."""
+    current = current_verifications(verified, generated)
+    if any(str(_event_field(v, "by")).startswith("human:") for v in current):
         return "Human-Reviewed"
-    if entries:
-        return "Machine-Confirmed"
-    return "Unverified"
+    return "Machine-Confirmed" if current else "Unverified"
+
+
+class NotAConceptError(ValueError):
+    """A markdown file without frontmatter, or without a `type`: not a
+    concept (§3.2). Consumers skip it; the bundle stays conformant."""
 
 
 class _OKFLoader(yaml.SafeLoader):
@@ -127,10 +203,10 @@ _FRONTMATTER = re.compile(
 
 
 class OKFConcept(BaseModel):
-    """One OKF v0.2 concept (§4). Frontmatter keys outside the fields below
+    """One OKF v0.3 concept (§4). Frontmatter keys outside the fields below
     are kept in `metadata` and written back out unchanged (§4.1)."""
 
-    # Kyo's node id; carried in frontmatter as `kyo_id` (see KYO_ID_KEY).
+    # Kyo's node id; carried in frontmatter as `x-kyo-id` (see KYO_ID_KEY).
     id: Optional[str] = None
 
     # Required (§4.1)
@@ -143,7 +219,8 @@ class OKFConcept(BaseModel):
     tags: List[str] = []
 
     # Lifecycle and trust (§5)
-    status: ConceptStatus = "stable"
+    status: str = "stable"  # usually a ConceptStatus; others are kept
+    superseded_by: Optional[str] = None  # a path (§6.2) to the replacement
     stale_after: Optional[str] = None
     generated: Optional[GeneratedInfo] = None
     verified: Optional[List[VerificationEntry]] = None
@@ -153,7 +230,7 @@ class OKFConcept(BaseModel):
     # fields, `usage_window`, and so on.
     metadata: Dict[str, Any] = {}
 
-    # Ontology annotations (Kyo extension)
+    # Ontology annotations (Kyo extension, `x-kyo-ontology`)
     ontology: Optional[OntologyAnnotation] = None
 
     # The concept's OKF Concept ID (§2): its file path in a bundle, relative
@@ -174,23 +251,52 @@ class OKFConcept(BaseModel):
     def _verified_as_list(cls, value: Any) -> Any:
         # §5.2: consumers MUST treat a bare mapping as a one-element list.
         # An empty list is the same as absent (unverified, §5.3); the
-        # database stores it as [], a document omits the key.
-        if isinstance(value, dict):
-            return [value]
-        return value or None
+        # database stores it as [], a document omits the key. An entry
+        # that isn't a mapping carries no event, so it is dropped.
+        entries = [v for v in _as_list(value) if isinstance(v, (dict, BaseModel))]
+        return entries or None
+
+    @field_validator("sources", mode="before")
+    @classmethod
+    def _sources_as_list(cls, value: Any) -> Any:
+        # §11.2: one entry stands for a list of one. A bare string is
+        # read as the entry's resource.
+        entries = []
+        for entry in _as_list(value):
+            if isinstance(entry, str):
+                entry = {"resource": entry}
+            if isinstance(entry, (dict, BaseModel)):
+                entries.append(entry)
+        return entries
+
+    @field_validator("generated", mode="before")
+    @classmethod
+    def _generated_mapping(cls, value: Any) -> Any:
+        # §11.2: blank is absent. A value that isn't a mapping carries no
+        # actor, so it is ignored.
+        return value if isinstance(value, (dict, BaseModel)) and value else None
 
     @field_validator("tags", mode="before")
     @classmethod
     def _tags_as_list(cls, value: Any) -> Any:
-        if value is None:
-            return []
-        return [value] if isinstance(value, str) else value
+        # §11.2: a scalar is one tag, never split at commas.
+        return [str(_as_text(t)) for t in _as_list(value) if not blank(t)]
+
+    @field_validator("title", "description", "type", mode="before")
+    @classmethod
+    def _scalar_text(cls, value: Any) -> Any:
+        return _as_text(value)
 
     @field_validator("status", mode="before")
     @classmethod
     def _status_default(cls, value: Any) -> Any:
-        # §5.4: absent status means stable.
-        return "stable" if value is None else value
+        # §5.4: absent status means stable. Any other value is kept.
+        return "stable" if blank(value) else _as_text(value)
+
+    @field_validator("superseded_by", "stale_after", mode="before")
+    @classmethod
+    def _blank_is_absent(cls, value: Any) -> Any:
+        return None if blank(value) else _as_text(value)
 
     @field_validator("stale_after")
     @classmethod
@@ -214,6 +320,8 @@ class OKFConcept(BaseModel):
         # same (§5.4), and the database can't remember which one a source
         # file used, so writing it every time keeps output deterministic.
         frontmatter["status"] = self.status
+        if self.superseded_by:
+            frontmatter["superseded_by"] = self.superseded_by
         if self.stale_after:
             frontmatter["stale_after"] = self.stale_after
         if self.generated:
@@ -230,7 +338,7 @@ class OKFConcept(BaseModel):
         if self.id:
             frontmatter[KYO_ID_KEY] = self.id
         if self.ontology:
-            frontmatter["ontology"] = self.ontology.model_dump(exclude_none=True)
+            frontmatter[KYO_ONTOLOGY_KEY] = self.ontology.model_dump(exclude_none=True)
 
         # Extensions are kept but must not shadow the keys above.
         for key, value in self.metadata.items():
@@ -259,17 +367,25 @@ class OKFConcept(BaseModel):
         if not isinstance(frontmatter, dict):
             raise ValueError("OKF frontmatter must be a YAML mapping")
         # bundle_path is storage-only (see the field), so a frontmatter key
-        # of that name is an ordinary extension.
-        modelled = set(cls.model_fields) - {"id", "metadata", "bundle_path"}
+        # of that name is an ordinary extension. Kyo's own keys are read
+        # under their 0.2 names too; the x- name wins if a file has both.
+        modelled = set(cls.model_fields) - {"id", "metadata", "bundle_path", "ontology"}
         data: Dict[str, Any] = {}
         extras: Dict[str, Any] = {}
         for key, value in frontmatter.items():
-            if key == KYO_ID_KEY:
-                data["id"] = None if value is None else str(value)
+            name = LEGACY_KEYS.get(key, key)
+            if name == KYO_ID_KEY:
+                if key == KYO_ID_KEY or "id" not in data:
+                    data["id"] = None if blank(value) else str(value)
+            elif name == KYO_ONTOLOGY_KEY and isinstance(value, dict):
+                if key == KYO_ONTOLOGY_KEY or "ontology" not in data:
+                    data["ontology"] = value
             elif key in modelled:
                 data[key] = value
             else:
                 extras[key] = value
+        if blank(data.get("type")):
+            raise NotAConceptError("not a concept: the frontmatter has no type (§3.2)")
         data["metadata"] = extras
         return cls.model_validate(data)
 
@@ -277,11 +393,11 @@ class OKFConcept(BaseModel):
     def from_markdown(cls, text: str) -> Tuple["OKFConcept", str]:
         """Parse an OKF concept document into (concept, body).
 
-        Raises ValueError when there is no frontmatter block, and pydantic's
-        ValidationError when `type`, the one required key (§4.1), is missing.
+        Raises ValueError when there is no frontmatter block, or no `type`,
+        the one required key (§4.1): such a file is not a concept (§3.2).
         """
         if not _FRONTMATTER.match(text):
-            raise ValueError("Not an OKF concept document: no frontmatter block")
+            raise NotAConceptError("not a concept: the file has no frontmatter (§3.2)")
         frontmatter, body = parse_frontmatter(text)
         return cls.from_frontmatter(frontmatter or {}), body
 

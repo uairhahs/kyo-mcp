@@ -1,263 +1,385 @@
-# Kyo - Knowledge Graph MCP Server
+<!-- markdownlint-disable-file MD033 MD041 -->
+<!-- Centred images and shields need inline HTML; the banner is the heading. -->
 
-**MCP 2026-07-28 | Mnemosyne | Hindsight | OKF v0.2**
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="Kyo: a knowledge graph for agents, kept as plain markdown files" width="100%">
+</p>
 
-Kyo (経) is a knowledge graph MCP server whose catalogue is a directory of Google's Open Knowledge Format (OKF) v0.2 files, with integrated spaced repetition (Mnemosyne) and AI-powered fact extraction (Hindsight). It runs as a stateless MCP server using the new Anthropic MCP 2026-07-28 protocol.
+<p align="center">
+  <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
+  <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-c9a24e?style=flat-square"></a>
+  <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
+  <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
+  <a href="#license"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8a6d3b?style=flat-square"></a>
+  <a href="https://github.com/uairhahs/kyo-mcp/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/uairhahs/kyo-mcp?style=flat-square&amp;color=9a9081"></a>
+</p>
 
-## Architecture
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#tools">Tools</a> ·
+  <a href="#command-line">CLI</a> ·
+  <a href="docs/OKF.md">How Kyo implements OKF</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-```ascii
-┌─────────────────────────────────────────────────────────┐
-│                       MCP Client                          │
-└──────────────────────┬──────────────────────────────────┘
-                       │ stdio / streamable-http
-                       ▼
-┌─────────────────────────────────────────────────────────┐
-│                   Kyo MCP Server                         │
-│  ┌───────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐  │
-│  │  Bridge   │ │ Database │ │  Ontology│ │  OKF     │  │
-│  │ (Sync)    │ │ (SQLite) │ │ (RDF)    │ │ Schema   │  │
-│  └─────┬─────┘ └────┬─────┘ └──────────┘ └──────────┘  │
-│        │            │                                     │
-│        ▼            ▼                                     │
-│  ┌──────────┐  ┌──────────┐                               │
-│  │ Mnemosyne│  │Hindsight │                               │
-│  │(SRS)     │  │(LLM)     │                               │
-│  └──────────┘  └──────────┘                               │
-└─────────────────────────────────────────────────────────┘
-```
+Kyo (経) is an MCP server whose catalogue is a folder of
+[Open Knowledge Format](docs/SPEC.md) (OKF) v0.3 files: markdown with YAML
+frontmatter, one file per concept. Agents create, link, search and review
+knowledge through MCP tools. You can read, edit, diff and sync the same
+files with any editor, git or a sync tool. Kyo keeps a SQLite index of
+them for full-text search and graph queries, and can sync them to
+[Hindsight](#hindsight) for semantic recall and to Mnemosyne for spaced
+repetition.
 
-## Features
+## Why Kyo
 
-- **OKF v0.2 bundles**: Exports and imports conformant OKF v0.2 bundles (directories of markdown files), with trust, provenance, and freshness metadata. See [OKF v0.2 conformance](#okf-v02-conformance)
-- **MCP 2026-07-28**: Stateless protocol, MRTR, Streamable HTTP transport
-- **Mnemosyne Integration**: Spaced repetition for long-term knowledge retention
-- **Hindsight Integration**: AI-powered fact extraction and semantic search via a local LLM
-- **Full-Text Search**: SQLite FTS5 over titles, descriptions, tags, and bodies, ranked by relevance
-- **Ontology Layer**: SKOS/DCMI type mappings with Turtle RDF export (`get_kyo_node` with `format="turtle"`)
-- **Files first**: the catalogue is a directory of OKF markdown files you can edit, diff, and sync; SQLite + NetworkX index it for search and path finding
+- **The files are the source of truth.** The index is derived from them
+  and rebuilt from them. Edit a concept in your editor and the next tool
+  call sees it. Nothing Kyo knows lives only in its database.
+- **Trust you can check.** Every concept records who generated it and
+  when. A review counts only if it is newer than the last change (OKF
+  §5.3), so an agent rewriting a reviewed concept can't keep its
+  human-reviewed badge. Only a person can add a human review: the tool asks
+  them to confirm it in the client.
+- **Knowledge that ages honestly.** Concepts carry a `stale_after` date and
+  a lifecycle. Deprecated concepts point at their replacement, and searches
+  for current knowledge follow that pointer.
+- **A real graph.** Markdown links, typed links and path fields such as
+  `superseded_by` are all edges, so you can walk them or find the path
+  between two concepts.
+- **Interoperable by default.** Any OKF bundle imports, and every bundle
+  Kyo writes passes the specification's own validator, which Kyo ships and
+  runs. The spec's sample bundles round-trip byte for byte.
+- **Safe to share across devices.** Writes are locked across processes. A
+  bundle that looks unmounted or half-synced is never taken for mass
+  deletion, and an HTTP server won't bind off loopback without your say-so.
 
-## Quick Start
+<p align="center">
+  <img src="docs/assets/trust.svg" alt="A timeline: a concept is unverified when an agent creates it, human-reviewed once alice reviews it, still human-reviewed after its tags change, and unverified again after an agent rewrites its body, with alice's review kept as history" width="100%">
+</p>
+
+## Quick start
+
+Run it with no clone, pointing it at the folder that will hold your
+knowledge:
 
 ```bash
-# Run tests
-cd pkg && uv run pytest tests/ -v
-
-# Start MCP server (stdio)
-uv run python -m kyo_mcp.mcp_server
-
-# Start MCP server (streamable-http)
-uv run python -m kyo_mcp.mcp_server --transport streamable-http --port 8000
-```
-
-### Run without cloning, via uvx
-
-```bash
+export KYO_BUNDLE_DIR=~/knowledge
 uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp
-uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp --transport streamable-http --port 8000
 ```
 
-This assumes Hindsight is reachable at `http://localhost:8888`. If it's
-running elsewhere, set `HINDSIGHT_API_BASE_URL` before the `uvx` call --
-see [Hindsight Setup](#hindsight-setup) below.
+Add it to an MCP client. In Claude Code:
 
-## Project Structure
-
-```ascii
-kyo/
-├── pkg/
-│   ├── kyo_mcp/           # Core package
-│   │   ├── mcp_server.py  # MCP 2.0 server (MCPServer)
-│   │   ├── cli.py         # kyo-cli command
-│   │   ├── database.py    # SQLite index: schema, FTS5 search, sync state
-│   │   ├── okf_schema.py  # OKF v0.2 Pydantic models
-│   │   ├── store.py       # The bundle store: files are the source of truth
-│   │   ├── bundle_format.py # OKF paths, ids, and links
-│   │   ├── bundle.py      # OKF bundle export, import, validation
-│   │   ├── ontology.py    # SKOS/Dublin Core + RDF export
-│   │   ├── bridge.py      # Mnemosyne + Hindsight sync
-│   │   └── __init__.py
-│   ├── tests/             # Test suite
-│   ├── pyproject.toml
-│   └── README.md
-├── docs/
-│   ├── OKF.md             # OKF overview (reference agent README)
-│   ├── SPEC.md            # OKF v0.2 specification, vendored from upstream
-│   ├── THIRD_PARTY.md     # Source and license of vendored files
-│   └── LICENSE.knowledge-catalog
-├── README.md
-└── .codebase-memory/      # Codebase knowledge graph config
+```bash
+claude mcp add kyo -e KYO_BUNDLE_DIR=$HOME/knowledge -- \
+  uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp
 ```
 
-## MCP Tools
+Or in any client's JSON config:
 
-| Tool                          | Description                                                                                                        |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `create_kyo_node`             | Create an OKF node (status, `stale_after`, sources, body)                                                          |
-| `get_kyo_node`                | Get a node as an OKF markdown bundle file or as Turtle RDF                                                         |
-| `update_kyo_node`             | Update some fields of a node, keeping its verification history; `""` clears a field                                |
-| `delete_kyo_node`             | Delete a node, its links, and its synced memories                                                                  |
-| `link_kyo_nodes`              | Connect two nodes with a directed, typed edge                                                                      |
-| `unlink_kyo_nodes`            | Remove links between two nodes                                                                                     |
-| `get_node_links`              | List a node's incoming and/or outgoing links                                                                       |
-| `find_path`                   | Shortest chain of links between two nodes                                                                          |
-| `search_knowledge`            | Full-text search over title, description, tags, and body                                                           |
-| `verify_kyo_node`             | Mark a node as human-reviewed, after the user confirms it in the client (or use `kyo-cli verify_concept`)          |
-| `get_node_trust_status`       | Trust tier, freshness, and provenance metadata                                                                     |
-| `sync_to_mnemosyne`           | Sync a node to the spaced repetition system                                                                        |
-| `sync_to_hindsight`           | Queue a node (summary, tags and body) for Hindsight fact extraction                                                |
-| `check_hindsight_sync_status` | Check whether a queued Hindsight extraction has finished                                                           |
-| `recall_from_hindsight`       | Semantic search across synced concepts                                                                             |
-| `materialize_from_hindsight`  | Pull recalled Hindsight memories back in as catalogue nodes                                                        |
-| `trigger_reflection`          | Generate insights from the knowledge base                                                                          |
-| `trigger_consolidation`       | Strengthen memory associations                                                                                     |
-| `sync_all_to_memory_systems`  | Sync every changed node, check pending Hindsight extractions, and remove the memories of nodes deleted outside Kyo |
-| `export_okf_bundle`           | Write the catalogue as an OKF v0.2 bundle directory                                                                |
-| `import_okf_bundle`           | Load an OKF bundle directory into the catalogue                                                                    |
-| `validate_okf_bundle`         | Check a directory against OKF v0.2 conformance (§11)                                                               |
-| `refresh_okf_bundle`          | Re-read the store's files and report edits, errors, conflicts                                                      |
+```json
+{
+  "mcpServers": {
+    "kyo": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg",
+        "kyo-mcp"
+      ],
+      "env": { "KYO_BUNDLE_DIR": "/home/you/knowledge" }
+    }
+  }
+}
+```
 
-Failures are returned as MCP tool errors (`isError: true`), not as
-successful results containing error text.
+From a clone, with [uv](https://docs.astral.sh/uv/):
 
-## OKF v0.2 conformance
+```bash
+cd pkg
+uv run kyo-mcp                                     # stdio
+uv run kyo-mcp --transport streamable-http --port 8000
+uv run kyo-cli search_concepts "release process"   # the same catalogue from a shell
+```
 
-Kyo's catalogue **is** an [OKF v0.2](docs/SPEC.md) bundle (SPEC.md as of
-upstream commit `62432a0`): a directory of markdown concept files. SQLite is
-only an index derived from it, for search, the link graph, and Kyo's own
-sync state. Bundles Kyo writes are conformant under §11, and it reads any
-conformant bundle. This is tested against Google's own sample bundles
-(`pkg/tests/fixtures/okf/`), which import and export byte for byte.
+Hindsight and Mnemosyne are optional. Without them, every catalogue and
+graph tool works, and only the memory-system tools report an error.
 
-- **The bundle is the store**: every node is a file at
-  `$KYO_BUNDLE_DIR/<type>/<title>.md` (default: a `bundle` directory next to
-  the database). Its path is its OKF concept ID (§2) and doesn't change
-  when the node is edited. Kyo writes the file first and then indexes it.
-- **Edit the files directly**: in an editor, with git, or through a sync
-  tool. Every MCP tool and CLI command first re-reads changed files
-  (`refresh_okf_bundle` / `kyo-cli refresh` shows the report). A file that
-  doesn't parse keeps its last indexed version until it's fixed. Deleting a
-  file deletes the node, but if two or more files are gone and they're more
-  than half the catalogue (an unmounted or half-synced bundle looks like
-  that), every tool refuses and nothing is removed until you confirm with
-  `refresh_okf_bundle(allow_mass_removal=True)` /
-  `kyo-cli refresh --allow-mass-removal`. Its synced Hindsight and Mnemosyne memories are removed on
-  the next `sync_all_to_memory_systems`, or straight away with
-  `delete_kyo_node` on its id. A new file needs no id: one is derived from its
-  path, so every device indexing the same bundle agrees on it. Kyo writes
-  `kyo_id` into a file when it next changes it, so the node keeps its id if
-  the file is moved later.
-- **Bundles**: `export_okf_bundle` / `kyo-cli export_bundle DIR` writes a
-  standalone copy, with the concept files copied byte for byte plus an
-  `index.md` per directory (§8) and `okf_version: "0.2"` at the root.
-  `import_okf_bundle` / `kyo-cli import_bundle DIR` copies a bundle's files
-  into the store byte for byte, tolerating unknown types and keys, missing
-  index files, and broken links (§11). `validate_okf_bundle` /
-  `kyo-cli validate_bundle DIR` checks the §11 rules.
-- **Links**: links between concepts are standard markdown links (§6.1),
-  which become `references` edges. OKF links are untyped, so Kyo's typed
-  links are kept in a `kyo_links` extension key, and also written as
-  relative links in a generated `## Links` section so plain OKF consumers
-  see the edge.
-- **Trust, provenance, lifecycle (§5)**: `generated`, `verified` (a bare
-  mapping is read as one entry), trust tiers derived per §5.3, `sources`
-  with their credibility signals, `status`, and `stale_after`. Timestamps
-  are ISO 8601 with an explicit offset.
-- **Extensions (§4.1)**: unknown frontmatter keys are kept. Kyo adds
-  `kyo_id`, `kyo_links`, and `ontology`.
+## A concept
 
-Limits:
+This is what Kyo writes when an agent creates a node, links it, and a
+person reviews it. It is an ordinary OKF concept: any OKF consumer can read
+it, and you can edit it by hand.
 
-- **Attested Computations (§10)** are stored and round-tripped, but Kyo
-  doesn't run executors or attesters, so it can't surface a failing
-  attestation (§11 asks consumers to).
-- **Kyo rewrites a file it changes**: a file edited through Kyo's tools is
-  re-serialised (keys and values are kept, but YAML layout and key order
-  are Kyo's, an absent `status` becomes `stable`, and a bare `verified`
-  mapping becomes a one-entry list). Files Kyo doesn't change are left
-  exactly as written.
-- **Index files**: `index.md` and `log.md` in the store aren't read as
-  concepts. Kyo generates `index.md` files on export only, and writes no
-  `log.md` (optional, §9).
-- **Concurrent edits** to one file from two devices are left to the sync
-  tool. If it produces a conflict copy, the copy is indexed as a separate
-  node, with a warning if it repeats a `kyo_id`.
+```markdown
+---
+type: Playbook
+title: Rotate the signing key
+description: Steps to rotate the release signing key without breaking verification.
+tags:
+  - security
+  - release
+status: stable
+stale_after: "2027-06-01"
+generated:
+  by: kyo-mcp/0.3.0
+  at: "2026-12-07T10:12:00Z"
+verified:
+  - by: human:alice
+    at: "2026-12-07T15:40:00Z"
+x-kyo-id: kyo-3f9a1c0e2b7d
+x-kyo-links:
+  - rel: depends_on
+    target: /system/release-pipeline.md
+---
+
+# Rotate the signing key
+
+1. Generate the new key on the offline machine.
+2. ...
+
+<!-- kyo:links -->
+
+## Links
+
+- depends_on: [Release pipeline](../system/release-pipeline.md)
+
+<!-- /kyo:links -->
+```
+
+- The path, `playbook/rotate-the-signing-key.md`, is the concept's OKF id.
+  `x-kyo-id` keeps Kyo's node id stable if you move the file.
+- alice's review is newer than `generated.at`, so the trust tier is
+  **Human-Reviewed**. If an agent rewrites the steps, it drops to
+  Unverified until someone reviews it again.
+- The typed link lives in `x-kyo-links`. The generated `Links` section
+  repeats it as a plain markdown link, so tools that know nothing of Kyo
+  still see the edge.
+
+## How it works
+
+<p align="center">
+  <img src="docs/assets/how.svg" alt="Agents, through MCP tools, and kyo-cli write through Kyo, which writes the file and then indexes it. You read and edit the same files directly. The files are the source of truth; the SQLite index is rebuilt from them. Optional sync to Hindsight and Mnemosyne." width="100%">
+</p>
+
+Every tool and CLI command first refreshes the index from the files. Only
+files whose size or modification time changed are re-read, and only those
+whose content changed are re-indexed. Every write goes through the store,
+which writes the file and then indexes it, holding a lock that several
+server processes and the CLI share. Graph queries build a NetworkX view on
+demand, so nothing is cached between calls.
+
+## Tools
+
+Every tool carries MCP annotations (a title, and read-only, destructive,
+idempotent and open-world hints), so a client can tell a lookup from a
+change without going by the name. Failures come back as MCP tool errors,
+not as successful results containing error text.
+
+**Catalogue**
+
+| Tool                 | What it does                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------- |
+| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by` |
+| `get_kyo_node`       | The node's file as stored, or Turtle RDF                                                     |
+| `update_kyo_node`    | Change some fields; `""` clears one. Content changes refresh `generated`                     |
+| `delete_kyo_node`    | Delete a node, its links and its synced memories                                             |
+| `search_knowledge`   | Ranked full-text search with a total count; `current_only` follows `superseded_by`           |
+| `refresh_okf_bundle` | Re-read the files and report edits, removals, parse errors and non-concepts                  |
+
+**Graph**
+
+| Tool               | What it does                                  |
+| ------------------ | --------------------------------------------- |
+| `link_kyo_nodes`   | Add a typed, directed link                    |
+| `unlink_kyo_nodes` | Remove links between two nodes                |
+| `get_node_links`   | A node's incoming and outgoing links          |
+| `find_path`        | The shortest chain of links between two nodes |
+
+**Trust and curation**
+
+| Tool                    | What it does                                                                                              |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)          |
+| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                        |
+| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, orphans, missing sources |
+
+**Bundles**
+
+| Tool                  | What it does                                                                |
+| --------------------- | --------------------------------------------------------------------------- |
+| `export_okf_bundle`   | Write a standalone OKF v0.3 copy, with an `index.md` per directory          |
+| `import_okf_bundle`   | Copy any OKF bundle's concepts and assets into the catalogue, byte for byte |
+| `validate_okf_bundle` | Run the specification's validator on a directory                            |
+
+**Memory systems** (optional)
+
+| Tool                          | What it does                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| `sync_to_hindsight`           | Queue a node (summary, tags and body) for Hindsight fact extraction           |
+| `check_hindsight_sync_status` | Whether a queued extraction has finished                                      |
+| `recall_from_hindsight`       | Semantic search across synced nodes                                           |
+| `materialize_from_hindsight`  | Turn recalled memories back into nodes                                        |
+| `trigger_reflection`          | Ask Hindsight to reflect on a question                                        |
+| `trigger_consolidation`       | Run Hindsight's consolidation                                                 |
+| `sync_to_mnemosyne`           | Add a node to spaced repetition                                               |
+| `sync_all_to_memory_systems`  | Sync every changed node, and remove the memories of nodes deleted outside Kyo |
+
+## Command line
+
+`kyo-cli` works on the same catalogue, prints JSON, and exits 1 with a JSON
+error on failure. It starts fast enough to call from scripts and agent
+harnesses.
+
+```text
+search_concepts <query> [--limit N] [--verified-only] [--type T]
+get_concept <id>
+create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
+create_link <source> <target> <relation>
+verify_concept <id> [--by NAME]
+delete_concept <id> [--local-only]
+refresh [--allow-mass-removal]
+lint [--check NAME ...] [--limit N] [--strict]
+export_bundle <dir> [--overwrite]
+import_bundle <dir>
+validate_bundle <dir> [--strict]
+upgrade_bundle [dir] [--write] [--title T] [--description D]
+sync_all [--verify]
+sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
+recall_from_hindsight | materialize_from_hindsight <query> [--limit N]
+trigger_reflection [query] [--concept-id ID]
+trigger_consolidation
+```
+
+## OKF v0.3
+
+Kyo implements [OKF v0.3](docs/SPEC.md) as both producer and consumer.
+[docs/OKF.md](docs/OKF.md) maps each part of the spec to what Kyo does. The
+highlights:
+
+- Concepts are `.md` files with a `type`. Other markdown files, such as a
+  README, are skipped, and other files are assets that travel with the
+  bundle.
+- Odd values never make a concept unreadable: blank is absent, one item is
+  a list of one, and unknown keys and values are kept (§11.2).
+- Trust tiers count only reviews newer than `generated.at` (§5.3). An
+  unparseable `stale_after` is stale (§5.5).
+- `superseded_by` retires a concept in favour of another (§5.4).
+- Links and path fields resolve the same way, and both are graph edges
+  (§6).
+- Kyo's own keys are `x-kyo-id`, `x-kyo-links` and `x-kyo-ontology`
+  (§4.1).
+
+Kyo stores Attested Computations (§10) but doesn't run them, so it never
+presents a value as attested. Typed relationships remain a Kyo extension,
+since v0.3 defers them.
+
+### Upgrading from Kyo 0.2
+
+Kyo 0.3 reads 0.2 catalogues as they are. To move one fully to v0.3:
+
+```bash
+kyo-cli upgrade_bundle            # dry run: what would change, and trust tiers v0.3 reads lower
+kyo-cli upgrade_bundle --write --title "My knowledge"
+```
+
+See the [changelog](CHANGELOG.md) for the behaviour changes, chiefly that
+a review older than a node's last change no longer counts.
 
 ## Configuration
 
-| Variable                 | Purpose                                                                                                                           |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `KYO_DB_PATH`            | Full path of the SQLite database file                                                                                             |
-| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db`, used when `KYO_DB_PATH` is unset (default: the platform user data dir, e.g. `~/.local/share/kyo`) |
-| `KYO_BUNDLE_DIR`         | The bundle that is the store, for the default database (default: `bundle/` next to the database)                                  |
-| `HINDSIGHT_API_BASE_URL` | Hindsight API URL (default: `http://localhost:8888`)                                                                              |
-| `HINDSIGHT_API_KEY`      | Bearer token for a Hindsight instance that requires auth                                                                          |
-| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                          |
-| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                            |
-| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a Hindsight reflect (default: `1200`); keep it above the server's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
+| Variable                 | Purpose                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                |
+| `KYO_DB_PATH`            | The SQLite index file                                                                                                     |
+| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`) |
+| `HINDSIGHT_API_BASE_URL` | Hindsight API (default: `http://localhost:8888`)                                                                          |
+| `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                           |
+| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                  |
+| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                    |
+| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a reflection (default: `1200`); keep it above Hindsight's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
 
-Every server process and the CLI can share one database; nothing is cached
-in memory, so writes from one are visible to the others immediately. Writes
-take an exclusive lock on a `<database>.lock` file beside the database, so
-they run one at a time across processes (POSIX only; on Windows the lock is
-per process). The
-schema is migrated automatically on first open.
+## Safety
 
-## Dependencies
+- **One writer at a time.** Writes hold an exclusive lock on
+  `<database>.lock`, shared by every server process and the CLI (POSIX; on
+  Windows the lock is per process).
+- **No mass deletion by accident.** Deleting a file deletes its node. But
+  if two or more files are gone and they are more than half the
+  catalogue, which is what an unmounted or half-synced bundle looks like,
+  every tool refuses and nothing is removed until you confirm with
+  `refresh_okf_bundle(allow_mass_removal=True)` or
+  `kyo-cli refresh --allow-mass-removal`.
+- **The right bundle.** The index remembers which bundle it was built
+  from, and refuses to refresh from another.
+- **A file mid-edit is kept.** A concept that stops parsing keeps its last
+  indexed version until it parses again.
+- **Loopback by default.** The HTTP transports have no authentication, so
+  a `--host` off loopback is refused unless you pass `--allow-remote`.
+  Prefer 127.0.0.1 behind an authenticating proxy.
 
-- `mcp>=2.0.0`: MCP SDK with Streamable HTTP support
-- `networkx>=3.0`: Graph algorithms
-- `mnemosyne-memory>=3.0`: Spaced repetition
-- `pydantic>=2.0`: Data validation
-- `httpx`: Async HTTP for Hindsight (no Hindsight client library needed)
-- `platformdirs`, `pyyaml`
+## Hindsight
 
-## Running as a Service
-
-No system packaging ships with this repo. Build or run `pkg/` with uv
-(`uvx`, or `uv tool install` from the repo) and wrap it in whatever your
-system uses, e.g. a systemd unit running
-`kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
-`KYO_DATA_DIR` pointing at a writable state directory. The HTTP transports
-have no authentication, so a `--host` other than loopback is refused unless
-you pass `--allow-remote`; prefer keeping 127.0.0.1 behind an authenticating
-proxy. Note that nixpkgs'
-`mcp` is 1.x, too old for this server, so Nix users should build from
-`pkg/uv.lock` (e.g. with uv2nix) rather than from nixpkgs.
-
-## Hindsight Setup
-
-Deploy Hindsight however suits your environment (Docker, Kubernetes, bare
-metal, or a hosted service like Hindsight Cloud). By default `BridgeLayer`
-looks for it at `http://localhost:8888`; if it runs elsewhere, set
-`HINDSIGHT_API_BASE_URL` to point at it:
+Run [Hindsight](https://github.com/hindsightai/hindsight) however suits
+you, and point Kyo at it:
 
 ```bash
 export HINDSIGHT_API_BASE_URL=http://your-hindsight-host:8888
-
-# Verify
-curl "$HINDSIGHT_API_BASE_URL/v1/default/banks" | jq '.[0]'
+export HINDSIGHT_API_KEY=...   # only if your instance requires one
+curl "$HINDSIGHT_API_BASE_URL/v1/default/banks"
 ```
 
-If your Hindsight instance requires authentication (e.g. a hosted service
-using API keys), set `HINDSIGHT_API_KEY`:
+Syncing is asynchronous: `sync_to_hindsight` queues the node and returns,
+and `check_hindsight_sync_status` or the next `sync_all_to_memory_systems`
+records when extraction finishes. Unchanged nodes are skipped, and the
+memories of nodes deleted outside Kyo are removed on the next full sync.
+
+## Running as a service
+
+No system packaging ships with this repo. Run `pkg/` with uv (`uvx`, or
+`uv tool install` from the repo) under whatever your system uses, such as a
+systemd unit running
+`kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
+`KYO_DATA_DIR` set to a writable directory. nixpkgs' `mcp` is 1.x, too old
+for this server, so Nix users should build from `pkg/uv.lock` (with uv2nix,
+for example).
+
+## Development
 
 ```bash
-export HINDSIGHT_API_BASE_URL=https://your-hosted-hindsight
-export HINDSIGHT_API_KEY=your-api-key
+cd pkg
+uv run pytest                     # the suite, including the OKF sample bundles
+trunk check --no-fix              # linters (see .trunk/trunk.yaml)
 ```
 
-Every request then carries `Authorization: Bearer <key>`. A self-hosted
-Hindsight with no auth of its own doesn't need this set at all: leaving it
-unset sends no Authorization header, same as before this option existed.
+```text
+pkg/kyo_mcp/
+  mcp_server.py     MCP tools
+  cli.py            kyo-cli
+  store.py          the bundle store: write the file, then index it
+  database.py       SQLite index: schema, FTS5 search, sync state
+  okf_schema.py     OKF v0.3 concept model and consumer rules
+  bundle_format.py  paths, ids, links and path fields
+  bundle.py         import, export and validation
+  lint.py           the curation report
+  upgrade.py        v0.2 to v0.3 migration
+  bridge.py         Hindsight and Mnemosyne
+  ontology.py       SKOS and Dublin Core, Turtle export
+  vendor/           the OKF validator, unmodified
+docs/
+  SPEC.md           OKF v0.3, vendored
+  OKF.md            how Kyo implements it
+  THIRD_PARTY.md    sources and licenses of vendored files
+  assets/           the emblem and README graphics (SVG), with the scripts
+                    that build them: make_emblem.py, build_banner.py
+```
 
-Hindsight is entirely optional. If `HINDSIGHT_API_BASE_URL` points nowhere
-reachable (or you never set it up), the knowledge-graph tools
-(`create_kyo_node`, `search_knowledge`, etc.) and Mnemosyne sync work
-completely normally, and only the Hindsight-specific tools
-(`sync_to_hindsight`, `recall_from_hindsight`, `trigger_reflection`,
-`trigger_consolidation`) will fail with a clear error instead of the
-server refusing to start.
+## Credits
+
+- [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format):
+  the specification, its validator and its sample bundles, vendored under
+  the Apache License 2.0 (see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)).
 
 ## License
 

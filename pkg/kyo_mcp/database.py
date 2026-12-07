@@ -152,7 +152,7 @@ def _migrate_v6(cursor: sqlite3.Cursor) -> None:
 def _migrate_v7(cursor: sqlite3.Cursor) -> None:
     """Memories still to be removed from Hindsight and Mnemosyne for
     concepts that left the catalogue without the delete tool removing them:
-    their file was deleted, moved without a kyo_id, or replaced by another
+    their file was deleted, moved without an x-kyo-id, or replaced by another
     concept (kyo_mcp/store.py). The bridge removes them on the next sync
     (BridgeLayer.process_pending_deletions)."""
     cursor.execute("""
@@ -230,7 +230,7 @@ def initialize_db(db_path: Path) -> None:
 BUNDLE_PATH_KEY = "_kyo_bundle_path"
 # Also kept in the metadata JSON, for the bundle store (kyo_mcp/store.py):
 # the stamp of the file a row was indexed from, and that file's raw
-# `kyo_links` entries, from which the links table is rebuilt.
+# `x-kyo-links` entries, from which the links table is rebuilt.
 FILE_STAMP_KEY = "_kyo_file"
 FILE_LINKS_KEY = "_kyo_links"
 
@@ -252,6 +252,7 @@ def _concept_row(
         "verified": verified,
         "sources": data.get("sources") or [],
         "stale_after": data.get("stale_after"),
+        "superseded_by": data.get("superseded_by"),
         "ontology": data.get("ontology"),
         BUNDLE_PATH_KEY: data.get("bundle_path"),
         **(internal or {}),
@@ -482,6 +483,7 @@ def _deserialize_concept(row: sqlite3.Row) -> Dict[str, Any]:
     row_dict["verified"] = metadata.pop("verified", [])
     row_dict["sources"] = metadata.pop("sources", [])
     row_dict["stale_after"] = metadata.pop("stale_after", None)
+    row_dict["superseded_by"] = metadata.pop("superseded_by", None)
     row_dict["ontology"] = metadata.pop("ontology", None)
     row_dict["bundle_path"] = metadata.pop(BUNDLE_PATH_KEY, None)
     row_dict["file_stamp"] = metadata.pop(FILE_STAMP_KEY, None)

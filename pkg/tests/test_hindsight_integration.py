@@ -1,4 +1,4 @@
-"""Tests for Hindsight integration with OKF v0.2."""
+"""Tests for Hindsight integration with OKF v0.3."""
 
 import os
 import time

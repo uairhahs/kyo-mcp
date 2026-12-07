@@ -1,7 +1,7 @@
 [project]
 name = "kyo-mcp"
-version = "0.2.0"
-description = "An MCP server implementing the Open Knowledge Format (OKF) specification."
+version = "0.3.0"
+description = "An MCP server that keeps a knowledge graph as an Open Knowledge Format (OKF) v0.3 bundle."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -26,11 +26,7 @@ kyo-cli = "kyo_mcp.cli:main"
 packages = ["kyo_mcp"]
 
 [tool.hatch.envs.test]
-dependencies = [
-  "pytest>=8.0.0",
-  "pytest-asyncio>=0.23.0",
-  "requests>=2.32.0",
-]
+dependencies = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0", "requests>=2.32.0"]
 
 [tool.hatch.envs.test.scripts]
 test = "pytest tests/ -v"

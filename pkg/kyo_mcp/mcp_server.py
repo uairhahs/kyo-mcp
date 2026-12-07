@@ -1,7 +1,8 @@
 """
 Kyo MCP Server: Core Logic & Tool Implementation.
-Orchestrates the semantic metadata graph aligned with Google OKF v0.2.
-Specifically enforces strict `generated`, `verified`, and `sources` structures defined in §5.2/§5.1.
+A knowledge graph stored as an Open Knowledge Format (OKF) v0.3 bundle:
+concepts with `generated`, `verified` and `sources` (docs/SPEC.md §5), typed
+links, and trust tiers computed from current reviews only (§5.3).
 
 MCP 2026-07-28 spec: stateless protocol, MRTR, Streamable HTTP transport.
 
@@ -26,7 +27,7 @@ import networkx as nx
 from kyo_mcp import store
 from kyo_mcp.bridge import BridgeLayer
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
-from kyo_mcp.common import GENERATOR, is_stale, new_node_id, now_iso
+from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     clear_pending_deletion,
     get_all_links,
@@ -35,11 +36,15 @@ from kyo_mcp.database import (
     get_pending_deletion,
     query_catalog,
 )
+from kyo_mcp.lint import CHECKS
+from kyo_mcp.lint import lint_catalogue as lint_catalogue_report
 from kyo_mcp.okf_schema import (
+    STATUSES,
     ConceptStatus,
     GeneratedInfo,
     OKFConcept,
     ProvenanceSource,
+    current_verifications,
     trust_tier,
 )
 from kyo_mcp.ontology import export_to_rdf_turtle
@@ -51,26 +56,52 @@ from mcp.server.elicitation import (
 from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
     title="Kyo Knowledge Catalogue",
-    description="OKF v0.2 knowledge graph with Mnemosyne & Hindsight integration",
-    version="0.2.0",
+    description="OKF v0.3 knowledge graph with Mnemosyne & Hindsight integration",
+    version=VERSION,
 )
 
 
-def kyo_tool(fn):
+def _annotations(
+    title: str,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = False,
+) -> ToolAnnotations:
+    """MCP tool hints, so a client can tell a lookup from a change without
+    going by the tool's name. open_world marks tools that reach Hindsight
+    or Mnemosyne rather than only the local catalogue."""
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=read_only,
+        destructive_hint=destructive and not read_only,
+        idempotent_hint=idempotent or read_only,
+        open_world_hint=open_world,
+    )
+
+
+def kyo_tool(title: str, **hints: bool):
     """Register an MCP tool that first refreshes the index from the bundle,
-    so every tool sees the files as they are now."""
+    so every tool sees the files as they are now. `title` and the hints
+    become the tool's annotations (see _annotations)."""
 
-    @functools.wraps(fn)
-    async def refreshed(*args, **kwargs):
-        await _blocking(store.refresh)
-        return await fn(*args, **kwargs)
+    def register(fn):
+        @functools.wraps(fn)
+        async def refreshed(*args, **kwargs):
+            await _blocking(store.refresh)
+            return await fn(*args, **kwargs)
 
-    return mcp.tool()(refreshed)
+        return mcp.tool(title=title, annotations=_annotations(title, **hints))(
+            refreshed
+        )
+
+    return register
 
 
 async def _blocking(fn, *args, **kwargs):
@@ -99,7 +130,46 @@ def _require_node(node_id: str) -> Dict[str, Any]:
     return node
 
 
-@kyo_tool
+def _replacement_path(node_id: str, replacement_id: str) -> str:
+    """The `superseded_by` value (§5.4) naming another node: its file's
+    path from the bundle root."""
+    if replacement_id == node_id:
+        raise ToolError("A node can't supersede itself.")
+    replacement = _require_node(replacement_id)
+    return f"/{replacement['bundle_path']}.md"
+
+
+def _tier(row: Dict[str, Any]) -> str:
+    return trust_tier(row.get("verified"), row.get("generated"))
+
+
+def _superseded(row: Dict[str, Any], rows_by_path: Dict[str, Any]) -> Dict[str, Any]:
+    """Follow `superseded_by` (§5.4) from a deprecated node to the node that
+    replaces it, through a chain of them; the node itself if there's none."""
+    from kyo_mcp.bundle_format import resolve_path_field
+
+    seen = {row["id"]}
+    while row.get("status") == "deprecated" and row.get("superseded_by"):
+        target = resolve_path_field(
+            str(row["superseded_by"]),
+            row.get("bundle_path") or "",
+            rows_by_path.__contains__,
+            True,
+        )
+        nxt = rows_by_path.get(target)
+        if nxt is None or nxt["id"] in seen:
+            break
+        seen.add(nxt["id"])
+        row = nxt
+    return row
+
+
+def _is_current(row: Dict[str, Any]) -> bool:
+    """Current knowledge (§5.4): not deprecated, and a known status."""
+    return row.get("status", "stable") in ("draft", "stable")
+
+
+@kyo_tool(title="Create a node")
 async def create_kyo_node(
     title: str,
     description: str,
@@ -110,15 +180,20 @@ async def create_kyo_node(
     stale_after: Optional[str] = None,
     sources: Optional[List[Dict]] = None,
     body: Optional[str] = None,
+    superseded_by: Optional[str] = None,
 ) -> str:
-    """Create a new knowledge node in the Kyo Knowledge Catalogue (OKF v0.2).
+    """Create a new knowledge node in the Kyo Knowledge Catalogue, stored as
+    an OKF v0.3 concept file.
 
-    Implements Trust Signals: `generated` (always), and optional `sources`.
-    Implements Freshness: `stale_after` (ISO 8601 timestamp; a bare date
-    is stored as midnight UTC, per OKF §5).
+    `generated` is always recorded; `sources` (each with a `resource`: a URL,
+    a bundle path, or a scope such as "all queries in project X") is
+    optional. `stale_after` is the date the content should be checked
+    again: an RFC 3339 date-time with an offset, or a date (OKF §5).
     `body` is the node's markdown body; a minimal one is generated from the
-    title and description when omitted.
+    title and description when omitted. `superseded_by` is the id of the
+    node that replaces this one, with status "deprecated".
     """
+    replacement = _replacement_path("", superseded_by) if superseded_by else None
     okf_schema = OKFConcept(
         id=new_node_id(),
         type=concept_type,
@@ -127,6 +202,7 @@ async def create_kyo_node(
         resource={"uri": resource_uri} if resource_uri else None,
         tags=tags or [],
         status=status,
+        superseded_by=replacement,
         stale_after=stale_after,
         generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
         verified=None,  # Explicitly unverified on creation
@@ -148,7 +224,7 @@ async def create_kyo_node(
     )
 
 
-@kyo_tool
+@kyo_tool(title="Read a node", read_only=True)
 async def get_kyo_node(
     node_id: str, format: Literal["markdown", "turtle"] = "markdown"
 ) -> str:
@@ -180,7 +256,7 @@ async def get_kyo_node(
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Update a node", destructive=True, idempotent=True)
 async def update_kyo_node(
     node_id: str,
     title: Optional[str] = None,
@@ -191,13 +267,18 @@ async def update_kyo_node(
     status: Optional[ConceptStatus] = None,
     stale_after: Optional[str] = None,
     body: Optional[str] = None,
+    superseded_by: Optional[str] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
-    Pass an empty string for resource_uri or stale_after to remove it, and
-    an empty list for tags to remove them all.
+    Pass an empty string for resource_uri, stale_after or superseded_by to
+    remove it, and an empty list for tags to remove them all. To retire a
+    node, set status "deprecated" and superseded_by to the id of the node
+    that replaces it (OKF §5.4).
 
-    The `generated` stamp is refreshed, since the content was re-produced.
-    Verification history is kept.
+    Changing the content (title, description, type or body) refreshes the
+    `generated` stamp, and a review made before it no longer counts toward
+    the trust tier (OKF §5.3). Changing only tags, status, resource,
+    stale_after or superseded_by keeps both. Verification history is kept.
     """
     _require_node(node_id)
     requested = {
@@ -213,9 +294,15 @@ async def update_kyo_node(
         changes["resource"] = {"uri": resource_uri} if resource_uri else None
     if stale_after is not None:
         changes["stale_after"] = stale_after or None
+    if superseded_by is not None:
+        changes["superseded_by"] = (
+            _replacement_path(node_id, superseded_by) if superseded_by else None
+        )
     if not changes and body is None:
         raise ToolError("Nothing to update: pass at least one field.")
-    changes["generated"] = {"by": GENERATOR, "at": now_iso()}
+    if body is not None or {"title", "description", "type"} & set(changes):
+        # §5.2: generated.at is the last meaningful change to the content.
+        changes["generated"] = {"by": GENERATOR, "at": now_iso()}
 
     updated = await _blocking(store.update_concept, node_id, changes, body=body)
     if updated is None:
@@ -223,7 +310,7 @@ async def update_kyo_node(
     return f"Node {node_id} updated ({updated['title']})"
 
 
-@kyo_tool
+@kyo_tool(title="Delete a node", destructive=True, idempotent=True, open_world=True)
 async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     """Delete a node and every link to or from it, along with what it
     synced to Hindsight and Mnemosyne.
@@ -262,7 +349,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     return f"Node {node_id} deleted ({remote})"
 
 
-@kyo_tool
+@kyo_tool(title="Link two nodes", idempotent=True)
 async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> str:
     """Connect two knowledge nodes (create a directed edge), e.g. with
     relation_type 'references' or 'derives_from'."""
@@ -274,7 +361,7 @@ async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> 
     return f"Linked {source_id} -> {target_id} ({relation_type})"
 
 
-@kyo_tool
+@kyo_tool(title="Unlink two nodes", destructive=True, idempotent=True)
 async def unlink_kyo_nodes(
     source_id: str, target_id: str, relation_type: Optional[str] = None
 ) -> str:
@@ -297,7 +384,7 @@ async def unlink_kyo_nodes(
     return f"Removed {removed} link(s) {source_id} -> {target_id}{note}"
 
 
-@kyo_tool
+@kyo_tool(title="List a node's links", read_only=True)
 async def get_node_links(
     node_id: str, direction: Literal["in", "out", "both"] = "both"
 ) -> str:
@@ -316,10 +403,10 @@ async def get_node_links(
             titles[other] = concept["title"] if concept else "?"
         arrow = "->" if link["source_id"] == node_id else "<-"
         lines.append(f"{arrow} [{link['relation_type']}] {other} ({titles[other]})")
-    return f"Links for {node_id}:\n" + "\n".join(lines)
+    return f"Links for {node_id} ({len(lines)}):\n" + "\n".join(lines)
 
 
-@kyo_tool
+@kyo_tool(title="Find a path between nodes", read_only=True)
 async def find_path(source_id: str, target_id: str, directed: bool = True) -> str:
     """Find the shortest chain of links between two nodes. With
     directed=False, links may be followed in either direction."""
@@ -344,27 +431,58 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
     return "\n".join(steps)
 
 
-@kyo_tool
+@kyo_tool(title="Search the catalogue", read_only=True)
 async def search_knowledge(
-    search_term: str = "", concept_type: str = "all", limit: int = 20
+    search_term: str = "",
+    concept_type: str = "all",
+    limit: int = 20,
+    current_only: bool = False,
 ) -> str:
     """Full-text search across node titles, descriptions, tags, and bodies,
     ranked by relevance. Tries an exact match first (every word, as a
     prefix); a multi-word query that matches nothing falls back to any
     word matching, so a natural-language query still surfaces the closest
-    results. An empty search_term lists the most recently updated nodes."""
-    results = query_catalog(
+    results. An empty search_term lists the most recently updated nodes.
+
+    With current_only=True, only current knowledge is returned (OKF §5.4):
+    a deprecated node is replaced by the node its superseded_by names, and
+    one with no replacement, or with a status Kyo doesn't know, is left out.
+    The answer starts with the total number of matches, before `limit`."""
+    matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
         search_term=search_term,
-        limit=max(1, limit),
     )
+    note = ""
+    if current_only:
+        by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
+        current: List[Dict[str, Any]] = []
+        replaced = 0
+        for row in matches:
+            final = _superseded(row, by_path)
+            replaced += final is not row
+            if _is_current(final) and all(final["id"] != r["id"] for r in current):
+                current.append(final)
+        matches = current
+        if replaced:
+            note = f" ({replaced} deprecated match(es) replaced by their successors)"
+    results = matches[: max(1, limit)]
 
-    output = f'Found {len(results)} result(s) for: "{search_term}"\n---\n'
+    output = (
+        f'Found {len(matches)} result(s) for: "{search_term}"{note}; '
+        f"showing {len(results)}\n---\n"
+    )
     for r in results:
-        tier = trust_tier(r.get("verified"))
-        stale = " [Stale]" if is_stale(r.get("stale_after")) else ""
+        state = freshness(r.get("stale_after"))
+        stale = {
+            "fresh": "",
+            "stale": " [Stale]",
+            "malformed": " [Stale: bad stale_after]",
+        }[state]
+        status = r.get("status", "stable")
+        if status == "deprecated" and r.get("superseded_by"):
+            status += f", superseded by {r['superseded_by']}"
         output += (
-            f"[{tier}]{stale} **{r['title']}** ({r['type']}, {r['status']})\n"
+            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {status})\n"
             f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n\n"
         )
 
@@ -408,7 +526,7 @@ ReviewAnswer = Optional[
 ]
 
 
-@kyo_tool
+@kyo_tool(title="Record a human review")
 async def verify_kyo_node(
     node_id: str, answer: Annotated[ReviewAnswer, Resolve(_confirm_review)]
 ) -> str:
@@ -443,26 +561,44 @@ async def verify_kyo_node(
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
 
-@kyo_tool
+@kyo_tool(title="Trust and freshness of a node", read_only=True)
 async def get_node_trust_status(node_id: str) -> str:
     """Retrieve the full trust and provenance metadata for a node."""
     r = _require_node(node_id)
     stale_after = r.get("stale_after")
-    freshness = "Stale" if is_stale(stale_after) else "Fresh"
+    state = {
+        "fresh": "Fresh",
+        "stale": "Stale (check the content again)",
+        "malformed": "Stale (stale_after doesn't parse, so it is never fresh)",
+    }[freshness(stale_after)]
     generated = r.get("generated") or {}
+    verified = r.get("verified") or []
+    current = current_verifications(verified, generated)
+    earlier = [v for v in current_verifications(verified) if v not in current]
+    reviews = ", ".join(f"{v['by']} at {v['at']}" for v in current) or "none current"
+    if earlier:
+        reviews += (
+            f"; {len(earlier)} earlier review(s) predate the last change and "
+            "don't count: " + ", ".join(f"{v['by']} at {v['at']}" for v in earlier)
+        )
+    status = r.get("status", "stable")
+    if status not in STATUSES:
+        status += " (not a known status, so not current knowledge)"
+    elif status == "deprecated":
+        status += f", superseded by {r.get('superseded_by') or 'nothing named'}"
 
     return f"""
 Node: {r["title"]} (ID: {node_id})
-Trust Tier: {trust_tier(r.get("verified"))}
-Status: {r.get("status", "stable")}
-Freshness: {freshness} (stale after: {stale_after or "never"})
+Trust Tier: {_tier(r)}
+Status: {status}
+Freshness: {state} (stale after: {stale_after or "never"})
 Generated By: {generated.get("by", "N/A")} at {generated.get("at", "N/A")}
-Verified By: {", ".join(v.get("by", "") for v in r.get("verified") or []) or "nobody"}
+Verified By: {reviews}
 Sources: {len(r.get("sources", []))} attached.
     """.strip()
 
 
-@kyo_tool
+@kyo_tool(title="Sync a node to Mnemosyne", idempotent=True, open_world=True)
 async def sync_to_mnemosyne(node_id: str) -> str:
     """Sync a knowledge node to Mnemosyne for spaced repetition.
 
@@ -475,7 +611,7 @@ async def sync_to_mnemosyne(node_id: str) -> str:
     return f"Synced {node_id} ({concept.title}) to Mnemosyne for spaced repetition"
 
 
-@kyo_tool
+@kyo_tool(title="Sync a node to Hindsight", idempotent=True, open_world=True)
 async def sync_to_hindsight(node_id: str) -> str:
     """Queue a knowledge node for Hindsight fact extraction: its title,
     description, tags and markdown body.
@@ -496,7 +632,7 @@ async def sync_to_hindsight(node_id: str) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight sync status", read_only=True, open_world=True)
 async def check_hindsight_sync_status(node_id: str) -> str:
     """Check the status of a node's Hindsight fact-extraction sync.
 
@@ -526,7 +662,7 @@ async def check_hindsight_sync_status(node_id: str) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Recall from Hindsight", read_only=True, open_world=True)
 async def recall_from_hindsight(query: str, top_k: int = 5) -> str:
     """Recall memories from Hindsight using semantic search.
 
@@ -546,7 +682,7 @@ async def recall_from_hindsight(query: str, top_k: int = 5) -> str:
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Materialize Hindsight memories", idempotent=True, open_world=True)
 async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     """Pull memories back from Hindsight into kyo's local catalogue.
 
@@ -571,7 +707,7 @@ async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight reflection", open_world=True)
 async def trigger_reflection(query: str) -> str:
     """Trigger reflection in Hindsight to generate insights.
 
@@ -595,7 +731,7 @@ async def trigger_reflection(query: str) -> str:
     return f"Reflection on: '{query}'\n---\n{result}"
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight consolidation", open_world=True)
 async def trigger_consolidation() -> str:
     """Trigger consolidation in Hindsight.
 
@@ -607,7 +743,7 @@ async def trigger_consolidation() -> str:
     return "Consolidation triggered successfully"
 
 
-@kyo_tool
+@kyo_tool(title="Sync everything", destructive=True, idempotent=True, open_world=True)
 async def sync_all_to_memory_systems(verify: bool = False) -> str:
     """Sync all knowledge nodes to Mnemosyne and Hindsight.
 
@@ -648,18 +784,23 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
     return output
 
 
-def _format_problems(problems: List[Dict[str, str]], limit: int = 20) -> str:
-    lines = [f"  - {p['path']} [{p['rule']}] {p['message']}" for p in problems[:limit]]
+def _format_problems(problems: List[Dict[str, Any]], limit: int = 20) -> str:
+    lines = []
+    for p in problems[:limit]:
+        where = f"{p['path']}:{p['line']}" if p.get("line") else p["path"]
+        code = f" {p['code']}" if p.get("code") else ""
+        lines.append(f"  - {where}{code}: {p['message']}")
     if len(problems) > limit:
         lines.append(f"  ... and {len(problems) - limit} more")
     return "\n".join(lines)
 
 
-@kyo_tool
+@kyo_tool(title="Export an OKF bundle", destructive=True, idempotent=True)
 async def export_okf_bundle(out_dir: str, overwrite: bool = False) -> str:
-    """Write a standalone copy of the catalogue as an OKF v0.2 bundle: the
-    store's concept files, copied byte for byte, plus an index.md in every
-    directory (docs/SPEC.md §8).
+    """Write a standalone copy of the catalogue as an OKF v0.3 bundle: the
+    store's concept files and assets, copied byte for byte, plus an
+    index.md in every directory (docs/SPEC.md §8). The root index.md
+    declares okf_version and keeps the store's own bundle metadata.
 
     out_dir must be missing or empty. With overwrite=True it may instead
     hold a previous Kyo export, whose files are replaced. Output is
@@ -673,18 +814,20 @@ async def export_okf_bundle(out_dir: str, overwrite: bool = False) -> str:
     output = (
         f"Exported {result['concepts']} concept(s) to {result['bundle']}\n"
         f"  Index files: {result['index_files']}\n"
-        f"  OKF v0.2 conformant: {'yes' if validation['conformant'] else 'NO'}\n"
+        f"  OKF v{validation['okf_version']} conformant: "
+        f"{'yes' if validation['conformant'] else 'NO'} "
+        f"({len(validation['warnings'])} warning(s))\n"
     )
     if validation["errors"]:
         output += _format_problems(validation["errors"]) + "\n"
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Import an OKF bundle", destructive=True, idempotent=True)
 async def import_okf_bundle(bundle_dir: str) -> str:
-    """Copy an OKF bundle's concept files into the catalogue's store, byte
-    for byte and at the same paths, then index them. A file whose id (its
-    `kyo_id`, else one derived from its path) is already in the store
+    """Copy an OKF bundle's concept files and assets into the catalogue's
+    store, byte for byte and at the same paths, then index them. A file whose id (its
+    `x-kyo-id`, else one derived from its path) is already in the store
     replaces that concept. Conflicting files and files that aren't concept
     documents are skipped and reported. Broken links are kept as text."""
     try:
@@ -692,7 +835,8 @@ async def import_okf_bundle(bundle_dir: str) -> str:
     except BundleError as e:
         raise ToolError(str(e)) from e
     output = (
-        f"Imported {result['concepts']} concept(s) from {result['bundle']}\n"
+        f"Imported {result['concepts']} concept(s) and {result['assets']} "
+        f"asset(s) from {result['bundle']}\n"
         f"  Created: {result['created']}, updated: {result['updated']}, "
         f"unchanged: {result['unchanged']}\n"
         f"  Store: {result['store']}\n"
@@ -710,18 +854,19 @@ async def import_okf_bundle(bundle_dir: str) -> str:
                 + "\n"
             )
     if result["warnings"]:
-        output += (
-            "  Warnings:\n"
-            + _format_problems([{**w, "rule": "id"} for w in result["warnings"]])
-            + "\n"
-        )
+        output += "  Warnings:\n" + _format_problems(result["warnings"]) + "\n"
     return output
 
 
 # Registered directly, not with kyo_tool: a refresh first would leave this
 # reporting a second, no-op pass, and would refuse a mass removal before
 # allow_mass_removal could confirm it.
-@mcp.tool()
+@mcp.tool(
+    title="Refresh from the bundle",
+    annotations=_annotations(
+        "Refresh from the bundle", destructive=True, idempotent=True
+    ),
+)
 async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
     """Re-read the catalogue's bundle (its OKF concept files) and report
     what changed: files edited, added, or removed outside Kyo, files that
@@ -759,27 +904,78 @@ async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
                 + "\n".join(f"  - {i['path']}: {i['message']}" for i in items)
                 + "\n"
             )
+    if report["not_concepts"]:
+        output += (
+            "  Markdown files that aren't concepts (no frontmatter or no "
+            f"type), skipped: {', '.join(report['not_concepts'])}\n"
+        )
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Validate an OKF bundle", read_only=True)
 async def validate_okf_bundle(bundle_dir: str) -> str:
-    """Check a directory against the OKF v0.2 conformance rules (§11): every
-    concept file has YAML frontmatter with a non-empty `type`, and any
-    index.md / log.md follows §8 / §9. Warnings are soft guidance."""
+    """Check a directory against OKF v0.3 with the specification's own
+    validator. Errors break conformance (§11.1: frontmatter that isn't a
+    YAML mapping or repeats a key, frontmatter on log.md or a non-root
+    index.md, bad log date headings). Warnings are values that don't follow
+    the spec, such as a malformed timestamp or a path field that resolves
+    nowhere. Info needs no fix: stale concepts, reviews older than the last
+    change. Each finding carries the validator's code (E/W/I + number)."""
     try:
         result = await _blocking(validate_bundle, bundle_dir)
     except BundleError as e:
         raise ToolError(str(e)) from e
     verdict = "conformant" if result["conformant"] else "NOT conformant"
+    declared = result["declared_version"]
     output = (
         f"{bundle_dir}: {verdict} with OKF v{result['okf_version']} "
-        f"({result['concepts']} concept(s))\n"
+        f"({result['concepts']} concept(s), {result['files_checked']} file(s) "
+        f"checked; declares okf_version {declared or 'none'})\n"
+        f"  {len(result['errors'])} error(s), {len(result['warnings'])} "
+        f"warning(s), {len(result['info'])} info\n"
     )
-    if result["errors"]:
-        output += f"Errors:\n{_format_problems(result['errors'])}\n"
-    if result["warnings"]:
-        output += f"Warnings:\n{_format_problems(result['warnings'])}\n"
+    for title, key in (
+        ("Errors", "errors"),
+        ("Warnings", "warnings"),
+        ("Info", "info"),
+    ):
+        if result[key]:
+            output += f"{title}:\n{_format_problems(result[key])}\n"
+    return output
+
+
+@kyo_tool(title="Curation report", read_only=True)
+async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) -> str:
+    """What in the catalogue needs a person's attention: broken links,
+    stale or unreviewed content, reviews older than the last change,
+    deprecated nodes with no replacement, orphans (no links in or out),
+    and nodes without a description or sources. Advice, not conformance:
+    see validate_okf_bundle for that.
+
+    `checks` picks some of: unreadable, broken_links,
+    superseded_by_unresolved, malformed_stale_after, stale,
+    review_outdated, deprecated_without_replacement, unknown_status,
+    orphans, no_description, no_sources, unverified, not_concepts. Each
+    check reports its total and up to `limit` nodes."""
+    try:
+        report = await _blocking(lint_catalogue_report, limit=limit, checks=checks)
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    output = (
+        f"Curation report for {report['bundle']}: {report['concepts']} "
+        f"concept(s), {report['findings']} finding(s)\n"
+    )
+    for name, result in report["checks"].items():
+        if not result["total"]:
+            continue
+        output += f"\n{name} ({result['total']}): {CHECKS[name]}\n"
+        for item in result["items"]:
+            label = f"{item['id']} {item['path']}" if item.get("id") else item["path"]
+            title = f" ({item['title']})" if item.get("title") else ""
+            detail = f": {item['detail']}" if item.get("detail") else ""
+            output += f"  - {label}{title}{detail}\n"
+        if result["total"] > len(result["items"]):
+            output += f"  ... and {result['total'] - len(result['items'])} more\n"
     return output
 
 

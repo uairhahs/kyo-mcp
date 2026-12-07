@@ -42,7 +42,7 @@ class TestWrites:
         row = save("kyo-a", "Alpha", "Playbook", description="First.")
         assert row["bundle_path"] == "playbook/alpha"
         assert row["file_stamp"]["sha256"]
-        assert frontmatter("kyo-a")["kyo_id"] == "kyo-a"
+        assert frontmatter("kyo-a")["x-kyo-id"] == "kyo-a"
         assert validate_bundle(str(store.bundle_dir()))["conformant"]
 
     def test_create_refuses_an_existing_id(self):

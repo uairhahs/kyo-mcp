@@ -101,15 +101,14 @@ class TestToMarkdown:
         assert frontmatter["type"] == "concept"
         assert frontmatter["status"] == "draft"
         # §5: a bare date is normalised to an instant with an offset.
-        assert frontmatter["stale_after"] == "2030-01-01T00:00:00Z"
+        assert frontmatter["stale_after"] == "2030-01-01"  # a date is valid (§5)
         assert frontmatter["verified"][0]["by"] == "human:alice"
         assert frontmatter["sources"] == [{"resource": "https://example.com"}]
         assert frontmatter["owner"] == "team-a"
         assert md.endswith("---\n# Body\n")
 
-    def test_rejects_unknown_status(self):
-        import pytest
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            OKFConcept(type="concept", status="archived")
+    def test_keeps_unknown_status(self):
+        # §5.4 / §11.2: a value outside the vocabulary is kept as written,
+        # and is not current knowledge; it never rejects the concept.
+        concept = OKFConcept(type="concept", status="archived")
+        assert concept.to_frontmatter()["status"] == "archived"
