@@ -218,7 +218,10 @@ No system packaging ships with this repo. Build or run `pkg/` with uv
 (`uvx`, or `uv tool install` from the repo) and wrap it in whatever your
 system uses, e.g. a systemd unit running
 `kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
-`KYO_DATA_DIR` pointing at a writable state directory. Note that nixpkgs'
+`KYO_DATA_DIR` pointing at a writable state directory. The HTTP transports
+have no authentication, so a `--host` other than loopback is refused unless
+you pass `--allow-remote`; prefer keeping 127.0.0.1 behind an authenticating
+proxy. Note that nixpkgs'
 `mcp` is 1.x, too old for this server, so Nix users should build from
 `pkg/uv.lock` (e.g. with uv2nix) rather than from nixpkgs.
 

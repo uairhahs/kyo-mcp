@@ -16,6 +16,7 @@ NetworkX view on demand.
 
 import asyncio
 import functools
+import ipaddress
 import itertools
 import logging
 from pathlib import Path
@@ -782,7 +783,16 @@ async def validate_okf_bundle(bundle_dir: str) -> str:
     return output
 
 
-def main():
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False  # any other hostname may resolve off this machine
+
+
+def main(argv: Optional[List[str]] = None):
     """Entry point for the Kyo MCP service."""
     import argparse
 
@@ -804,12 +814,31 @@ def main():
         default=8000,
         help="Port for HTTP transports (default: 8000)",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow an HTTP --host other than loopback. The server has no "
+        "authentication: anyone who can reach the port can use every tool, "
+        "including reading and writing bundle directories on this machine.",
+    )
+    args = parser.parse_args(argv)
+    http = args.transport != "stdio"
+    if http and not _is_loopback(args.host) and not args.allow_remote:
+        # Off loopback the SDK also turns off its DNS-rebinding protection.
+        parser.error(
+            f"--host {args.host} is not a loopback address, and this server "
+            "has no authentication. Bind to 127.0.0.1 (and put an "
+            "authenticating proxy in front), or pass --allow-remote."
+        )
 
     logging.basicConfig(level=logging.INFO)
-    logging.getLogger("kyo").info(
-        f"Starting Kyo Knowledge Catalogue with {args.transport} transport..."
-    )
+    log = logging.getLogger("kyo")
+    if http and not _is_loopback(args.host):
+        log.warning(
+            f"Serving on {args.host}:{args.port} with no authentication: "
+            "anyone who can reach it can use every tool."
+        )
+    log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     if args.transport == "stdio":
         mcp.run(transport="stdio")
     else:
