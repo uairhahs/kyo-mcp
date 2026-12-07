@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="title desc">
+  <title id="title">Kyo</title>
+  <desc id="desc">Kyo: a knowledge graph for agents, kept as plain markdown files. Concept files linked into a graph, one of them human-reviewed.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#6366f1" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="seal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#dc2626"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#818cf8"/>
+    </marker>
+    <g id="doc">
+      <path d="M0,0 h58 l16,16 v74 a6,6 0 0 1 -6,6 h-62 a6,6 0 0 1 -6,-6 v-84 a6,6 0 0 1 6,-6 z" transform="translate(-37,-48)"/>
+    </g>
+    <style>
+      .sans { font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+      .cjk { font-family: "Noto Serif CJK JP", "Hiragino Mincho ProN", "Yu Mincho", "Noto Sans CJK JP", serif; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="400" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="24" fill="url(#glow)"/>
+  <!-- dot grid -->
+  <g fill="#334155" opacity="0.5">
+    <circle cx="40" cy="40" r="1.5"/><circle cx="80" cy="40" r="1.5"/><circle cx="120" cy="40" r="1.5"/>
+    <circle cx="40" cy="80" r="1.5"/><circle cx="80" cy="80" r="1.5"/>
+    <circle cx="40" cy="120" r="1.5"/>
+    <circle cx="1240" cy="360" r="1.5"/><circle cx="1200" cy="360" r="1.5"/><circle cx="1160" cy="360" r="1.5"/>
+    <circle cx="1240" cy="320" r="1.5"/><circle cx="1200" cy="320" r="1.5"/>
+    <circle cx="1240" cy="280" r="1.5"/>
+  </g>
+
+  <!-- seal -->
+  <rect x="72" y="92" width="120" height="120" rx="22" fill="url(#seal)"/>
+  <text x="132" y="178" text-anchor="middle" class="cjk" font-size="76" font-weight="700" fill="#fff7ed">経</text>
+
+  <!-- title -->
+  <text x="220" y="170" class="sans" font-size="84" font-weight="800" fill="#f8fafc" letter-spacing="-2">Kyo</text>
+  <text x="222" y="208" class="sans" font-size="22" fill="#cbd5e1">A knowledge graph for agents,</text>
+  <text x="222" y="238" class="sans" font-size="22" fill="#cbd5e1">kept as plain markdown files.</text>
+
+  <!-- chips -->
+  <g class="sans" font-size="15" font-weight="600">
+    <rect x="72" y="282" width="104" height="32" rx="16" fill="#1e293b" stroke="#475569"/>
+    <text x="124" y="303" text-anchor="middle" fill="#e2e8f0">OKF v0.3</text>
+    <rect x="188" y="282" width="78" height="32" rx="16" fill="#1e293b" stroke="#475569"/>
+    <text x="227" y="303" text-anchor="middle" fill="#e2e8f0">MCP</text>
+    <rect x="278" y="282" width="112" height="32" rx="16" fill="#1e293b" stroke="#475569"/>
+    <text x="334" y="303" text-anchor="middle" fill="#e2e8f0">Hindsight</text>
+    <rect x="402" y="282" width="122" height="32" rx="16" fill="#1e293b" stroke="#475569"/>
+    <text x="463" y="303" text-anchor="middle" fill="#e2e8f0">Mnemosyne</text>
+  </g>
+  <text x="72" y="352" class="mono" font-size="15" fill="#64748b">~/knowledge/playbook/rotate-the-signing-key.md</text>
+
+  <!-- graph -->
+  <g stroke="#818cf8" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+    <path d="M 818,160 C 880,120 930,110 990,118"/>
+    <path d="M 800,214 C 830,270 880,300 948,300"/>
+    <path d="M 1060,150 C 1090,190 1090,230 1062,262"/>
+    <path d="M 688,282 C 716,280 722,222 738,206" stroke-dasharray="6 6"/>
+  </g>
+  <g class="mono" font-size="13" fill="#a5b4fc">
+    <text x="880" y="112">depends_on</text>
+    <text x="842" y="318">references</text>
+    <text x="1090" y="214">derives_from</text>
+    <text x="650" y="238" text-anchor="middle">superseded_by</text>
+  </g>
+
+  <!-- documents -->
+  <g>
+    <use href="#doc" x="780" y="190" fill="#f8fafc"/>
+    <rect x="758" y="160" width="40" height="5" rx="2.5" fill="#6366f1"/>
+    <rect x="758" y="176" width="44" height="4" rx="2" fill="#cbd5e1"/>
+    <rect x="758" y="188" width="36" height="4" rx="2" fill="#cbd5e1"/>
+    <rect x="758" y="200" width="42" height="4" rx="2" fill="#cbd5e1"/>
+    <circle cx="812" cy="230" r="17" fill="#16a34a" stroke="#0f172a" stroke-width="3"/>
+    <path d="M 804,230 l 6,6 l 11,-12" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g>
+    <use href="#doc" x="1030" y="118" fill="#e0e7ff"/>
+    <rect x="1008" y="88" width="34" height="5" rx="2.5" fill="#6366f1"/>
+    <rect x="1008" y="104" width="44" height="4" rx="2" fill="#a5b4fc"/>
+    <rect x="1008" y="116" width="30" height="4" rx="2" fill="#a5b4fc"/>
+  </g>
+  <g>
+    <use href="#doc" x="992" y="300" fill="#e0e7ff"/>
+    <rect x="970" y="270" width="38" height="5" rx="2.5" fill="#6366f1"/>
+    <rect x="970" y="286" width="44" height="4" rx="2" fill="#a5b4fc"/>
+    <rect x="970" y="298" width="34" height="4" rx="2" fill="#a5b4fc"/>
+  </g>
+  <g opacity="0.55">
+    <use href="#doc" x="650" y="300" fill="#94a3b8"/>
+    <rect x="628" y="270" width="36" height="5" rx="2.5" fill="#475569"/>
+    <rect x="628" y="286" width="40" height="4" rx="2" fill="#64748b"/>
+  </g>
+  <g class="sans" font-size="13" fill="#94a3b8" text-anchor="middle">
+    <text x="780" y="276">human-reviewed</text>
+    <text x="650" y="372">deprecated</text>
+  </g>
+</svg>

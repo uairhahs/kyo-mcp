@@ -1,6 +1,27 @@
-# Kyo
+<!-- markdownlint-disable-file MD033 MD041 -->
+<!-- Centred images and shields need inline HTML; the banner is the heading. -->
 
-**A knowledge graph for agents, kept as plain markdown files.**
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="Kyo: a knowledge graph for agents, kept as plain markdown files" width="100%">
+</p>
+
+<p align="center">
+  <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-6366f1?style=flat-square"></a>
+  <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-818cf8?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-f59e0b?style=flat-square"></a>
+  <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-3776ab?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
+  <a href="https://docs.astral.sh/uv/"><img alt="uv" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json&amp;style=flat-square"></a>
+  <a href="#license"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square"></a>
+  <a href="https://github.com/uairhahs/kyo-mcp/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/uairhahs/kyo-mcp?style=flat-square&amp;color=64748b"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#tools">Tools</a> ·
+  <a href="#command-line">CLI</a> ·
+  <a href="docs/OKF.md">How Kyo implements OKF</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 Kyo (経) is an MCP server whose catalogue is a folder of
 [Open Knowledge Format](docs/SPEC.md) (OKF) v0.3 files: markdown with YAML
@@ -10,8 +31,6 @@ files with any editor, git or a sync tool. Kyo keeps a SQLite index of
 them for full-text search and graph queries, and can sync them to
 [Hindsight](#hindsight) for semantic recall and to Mnemosyne for spaced
 repetition.
-
-`OKF v0.3` · `MCP 2026-07-28` · `stdio and Streamable HTTP` · `Python 3.13`
 
 ## Why Kyo
 
@@ -35,6 +54,10 @@ repetition.
 - **Safe to share across devices.** Writes are locked across processes. A
   bundle that looks unmounted or half-synced is never taken for mass
   deletion, and an HTTP server won't bind off loopback without your say-so.
+
+<p align="center">
+  <img src="docs/assets/trust.svg" alt="A timeline: a concept is Unverified when an agent creates it, Human-Reviewed once alice reviews it, still Human-Reviewed after its tags change, and Unverified again after an agent rewrites its body, with alice's review kept as history" width="100%">
+</p>
 
 ## Quick start
 
@@ -356,6 +379,7 @@ docs/
   SPEC.md           OKF v0.3, vendored
   OKF.md            how Kyo implements it
   THIRD_PARTY.md    sources and licenses of vendored files
+  assets/           README graphics (SVG)
 ```
 
 ## Credits
