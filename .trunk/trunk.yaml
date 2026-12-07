@@ -2,7 +2,7 @@
 # To learn more about the format of this file, see https://docs.trunk.io/reference/trunk-yaml
 version: 0.1
 cli:
-  version: 1.25.0
+  version: 1.29.0
 # Trunk provides extensibility via plugins. (https://docs.trunk.io/plugins)
 plugins:
   sources:
@@ -20,16 +20,16 @@ lint:
   disabled:
     - bandit
   enabled:
-    - black@26.5.1
-    - checkov@3.3.19
+    - black@26.12.0
+    - checkov@3.4.14
     - git-diff-check
-    - isort@9.0.1
-    - markdownlint@0.49.1
+    - isort@9.0.2
+    - markdownlint@0.50.1
     - oxipng@10.2.1
-    - prettier@3.9.8
-    - ruff@0.16.8
+    - prettier@3.10.2
+    - ruff@0.17.6
     - taplo@0.10.0
-    - trufflehog@3.97.5
+    - trufflehog@3.100.1
     - yamllint@1.38.0
   ignore:
     # Vendored verbatim from open-knowledge-format/open-knowledge-format
