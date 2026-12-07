@@ -26,3 +26,9 @@ Kyo 0.2 vendored OKF v0.2 from
 [GoogleCloudPlatform/knowledge-catalog](https://github.com/GoogleCloudPlatform/knowledge-catalog)
 (`okf/SPEC.md` at `62432a0`), under the same license. OKF has since moved
 to its own repository, where v0.3 was published.
+
+The 経 in Kyo's emblem (`docs/assets/kyo.svg`, and inlined in
+`docs/assets/banner.svg`) is the outline of one glyph of
+[Yuji Boku](https://github.com/google/fonts/tree/main/ofl/yujiboku),
+copyright 2021 The Yuji Project Authors, licensed under the SIL Open Font
+License 1.1. `docs/assets/make_emblem.py` generates the emblem from the font.

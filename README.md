@@ -379,7 +379,7 @@ docs/
   SPEC.md           OKF v0.3, vendored
   OKF.md            how Kyo implements it
   THIRD_PARTY.md    sources and licenses of vendored files
-  assets/           README graphics (SVG)
+  assets/           the emblem, README graphics (SVG), make_emblem.py
 ```
 
 ## Credits
