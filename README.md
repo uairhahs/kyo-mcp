@@ -103,6 +103,11 @@ uv run kyo-mcp --transport streamable-http --port 8000
 uv run kyo-cli search_concepts "release process"   # the same catalogue from a shell
 ```
 
+An agent skill, [skills/kyo/SKILL.md](skills/kyo/SKILL.md), tells an agent
+when to search Kyo, what is worth recording, and how to write a concept
+well. Copy or link its folder into your client's skills directory, such as
+`~/.claude/skills/kyo` for Claude Code.
+
 Hindsight and Mnemosyne are optional. Without them, every catalogue and
 graph tool works, and only the memory-system tools report an error.
 
