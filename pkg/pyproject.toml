@@ -1,6 +1,6 @@
 [project]
 name = "kyo-mcp"
-version = "0.3.0"
+version = "0.3.1"
 description = "An MCP server that keeps a knowledge graph as an Open Knowledge Format (OKF) v0.3 bundle."
 readme = "README.md"
 requires-python = ">=3.13"
