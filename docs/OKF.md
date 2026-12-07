@@ -1,220 +1,172 @@
-# Open Knowledge Format (OKF)
+# Kyo and the Open Knowledge Format
 
-### 📖 [Read the Open Knowledge Format v0.2 specification → SPEC.md](SPEC.md)
+Kyo keeps its catalogue as an [Open Knowledge Format](SPEC.md) (OKF) v0.3
+bundle: a directory of markdown files with YAML frontmatter. This page says
+what Kyo does with each part of the specification, as a producer (when it
+writes files) and as a consumer (when it reads them). Section numbers (§)
+refer to [SPEC.md](SPEC.md).
 
-> **This repository is primarily about the [Open Knowledge Format
-> (OKF)](SPEC.md).**
->
-> OKF is a **universal, vendor-neutral format** for representing knowledge
-> as plain markdown files with YAML frontmatter. It is **not tied to any
-> particular agent, framework, model provider, or serving system**. The
-> goal is simple:
->
-> - **Anyone can produce** OKF: humans authoring by hand, agents built on
->   any framework (Google ADK, LangChain, custom), export pipelines from
->   existing catalogs (Dataplex, Unity Catalog, Collibra, …), or scripts
->   walking a database.
-> - **Anyone can serve and consume** OKF: a static file server, a
->   knowledge-management UI (Obsidian, Notion, MkDocs), an LLM loading
->   files into context, a search index, or a graph viewer like the one
->   bundled in this repo.
->
-> The agent below is a **proof of concept** demonstrating _one_ way to
-> produce OKF bundles automatically. The format itself is the
-> contribution; this agent and the visualizer exist to make the format
-> tangible at both ends, production and consumption.
->
-> **See OKF in practice**: three ready-to-browse bundles produced by this
-> agent, checked into [`bundles/`](bundles/):
->
-> - [`bundles/ga4/`](bundles/ga4/): GA4 e-commerce dataset
->   ([viz.html](bundles/ga4/viz.html))
-> - [`bundles/stackoverflow/`](bundles/stackoverflow/): Stack Overflow
->   public dataset ([viz.html](bundles/stackoverflow/viz.html))
-> - [`bundles/crypto_bitcoin/`](bundles/crypto_bitcoin/): Bitcoin
->   blocks/transactions ([viz.html](bundles/crypto_bitcoin/viz.html))
-> - [`bundles/acme_retail/`](bundles/acme_retail/): Acme Retail
->   ([viz.html](bundles/acme_retail/viz.html))
+The short version: the files are the source of truth, any OKF v0.3 bundle
+can be imported, every bundle Kyo writes passes the specification's own
+validator, and Kyo's additions travel as `x-kyo-*` extension keys that
+other consumers ignore.
 
-## Why OKF?
+## The bundle (§3)
 
-OKF represents catalog knowledge as plain markdown files with YAML
-frontmatter, organized in a directory hierarchy. That choice unlocks a few
-properties that are hard to get from a service-owned metadata store:
+| Spec                                                                  | Kyo                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A concept is a `.md` file with a non-empty `type` (§3.2)              | Indexed. Its concept ID (§2) is its path without `.md`.                                                                                                                                                                    |
+| A `.md` file without frontmatter or `type` is not a concept           | Skipped, and listed as `not_concepts` in the refresh report and by `lint_catalogue`. A file that was a concept and loses its `type` keeps its last indexed version instead, since that is most likely an edit in progress. |
+| `index.md` and `log.md` are reserved (§3.1)                           | Never read as concepts.                                                                                                                                                                                                    |
+| Assets: files that aren't `.md` (§3.2)                                | Copied by `import_okf_bundle` and `export_okf_bundle`, so attester code and `references/` copies (§6.3) travel with the concepts.                                                                                          |
+| Dot-paths are not part of the bundle; don't follow symlinks out of it | Both skipped.                                                                                                                                                                                                              |
 
-- **Human- and agent-readable.** No SDK or query language stands between a
-  reader and the content. An engineer can `cat` a concept; an LLM can ingest
-  it verbatim into context.
-- **Version-controllable out of the box.** Bundles live in git. Pull
-  requests, line-by-line diffs, blame, and review workflows just work,
-  and knowledge curation becomes a normal software-engineering activity.
-- **Portable and lock-in free.** A bundle is a directory. Ship it as a
-  tarball, host it in any repo, mount it from any filesystem, or sync it to
-  any system that speaks files. No proprietary API stands between you and
-  your metadata.
-- **Mixes structured and unstructured data deliberately.** Use frontmatter
-  for the few fields you want to query, filter, or index on (`type`,
-  `resource`, `tags`, `generated`, `status`); use the markdown body for the
-  prose, schemas, and example queries that LLMs and humans actually read.
-- **Trust, provenance, and freshness are first-class.** v0.2 puts queryable
-  signals in frontmatter: where a concept came from (`sources` with per-source
-  credibility signals), who produced and confirmed it (`generated`, `verified`,
-  from which consumers derive a trust tier), and whether it is still current
-  (`status`, `stale_after`), so an agent-maintained corpus stays trustable
-  without any bespoke runtime.
-- **Minimally opinionated, freely extensible.** A small set of required
-  keys ensures interoperability, but bundles can carry arbitrary extra
-  frontmatter keys and arbitrary body sections without breaking
-  consumers.
-- **Composes with existing tooling.** Many knowledge tools (Notion,
-  Obsidian, MkDocs, Hugo, Jekyll) already speak markdown plus YAML
-  frontmatter, so bundles can be browsed, edited, or rendered without
-  custom UI.
-- **Progressive disclosure built in.** Auto-generated `index.md` files
-  let an agent or human navigate the hierarchy one level at a time
-  instead of loading the entire bundle into context.
-- **Graph-shaped, not just tree-shaped.** Concepts link to each other via
-  normal markdown links, expressing relationships richer than the
-  parent/child implied by the directory layout.
+## Frontmatter (§4, §11.2)
 
-The net effect is that reference agents, consumption agents, and humans
-collaborate on the same artifacts in the same way they already collaborate
-on source code.
+Kyo reads frontmatter the way §11.2 asks a consumer to, so no optional
+value can make a concept unreadable:
 
-## Install
+- A null value, an empty string or an empty list is an absent key.
+- One item where a list is expected (`tags`, `sources`, `verified`) is a
+  list of one. A scalar `tags` value is one tag, never split at commas.
+- A `sources` entry without `resource`, or a `verified` event without `by`
+  and `at`, is kept in the file and ignored.
+- A value outside the vocabulary, such as `status: archived`, is kept as
+  written. A number, boolean or date where text is expected is read as
+  text.
 
-```
-python3.13 -m venv .venv
-.venv/bin/pip install --index-url https://pypi.org/simple/ -e .[dev]
-```
+Unknown keys are kept at every level and written back unchanged (§4.1).
 
-## Credentials
+**Kyo's own keys** follow the `x-<producer>-<name>` convention of §4.1:
 
-- BigQuery: `gcloud auth application-default login` plus a project for billing
-  (`gcloud config set project <id>`). Public datasets are readable, but the
-  caller's project is billed for query bytes.
-- Gemini: set `GEMINI_API_KEY` (AI Studio) **or** use Vertex AI by setting
-  `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT=<id>`, and
-  `GOOGLE_CLOUD_LOCATION=<region>`.
+| Key              | Holds                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `x-kyo-id`       | The node id, stable when the file moves. Without it, an id is derived from the path, so every device indexing the same bundle agrees on it. |
+| `x-kyo-links`    | Typed links: a list of `{rel, target}`, where `target` is a bundle path.                                                                    |
+| `x-kyo-ontology` | SKOS or Dublin Core annotations, exported as Turtle by `get_kyo_node`.                                                                      |
 
-## How the reference agent works
+Kyo 0.2 wrote these as `kyo_id`, `kyo_links` and `ontology`. Those names
+are still read, and a file moves to the new names when Kyo next writes it
+(or all at once with `kyo-cli upgrade_bundle --write`).
 
-The reference agent runs in two passes. The **BQ pass** writes one OKF
-doc per concept the source advertises, using BigQuery metadata alone.
-The **web pass** then runs the LLM as its own crawler: it receives a
-list of seed URLs (provided via `--web-seed` or `--web-seed-file`),
-fetches the seeds via the `fetch_url` tool, and decides which outbound
-links are worth following based on whether they look like authoritative
-documentation for the existing concepts. For each page it fetches, the
-agent chooses to (a) enrich one or more existing concept docs, (b) mint
-a standalone `references/<slug>` doc, or (c) skip. A hard
-`--web-max-pages` cap and a same-domain allowed-hosts filter
-(configurable via `--web-allowed-host`) are enforced inside the tool,
-so the agent cannot overrun. Use `--no-web` to skip the web pass.
+## Trust, provenance and lifecycle (§5)
 
-## Run
+**Timestamps.** Both v0.3 forms are accepted and kept as written: a
+date-time with an offset, and a date (the start of that day in UTC). A
+date-time without an offset is not valid; Kyo reads it as UTC and adds the
+`Z` when it next writes the file.
 
-Minimum invocation: point at a BigQuery dataset and a bundle output
-directory. Seeds for the web pass are explicit; omit them (or pass
-`--no-web`) to run BQ-only:
+**Trust tiers (§5.3).** A review counts only if it is _current_: made at
+or after `generated.at`. `get_node_trust_status` shows the current reviews
+and, separately, any earlier ones ("verified before the last change"). When
+the content changes, an earlier review no longer counts, because the
+reviewer never read the new text.
 
-```
-.venv/bin/python -m reference_agent enrich \
-    --source bq \
-    --dataset <project>.<dataset> \
-    --web-seed-file <path/to/seeds.txt> \
-    --out ./bundles/<name>
-```
+`update_kyo_node` refreshes `generated.at` only for a content change (the
+title, description, type or body). A change to tags, status, resource,
+`stale_after` or `superseded_by` keeps the review current. Linking,
+unlinking and verifying don't touch `generated` at all.
 
-Iterate on a single concept by adding `--concept <type>/<name>` (e.g.
-`--concept tables/events_`); repeatable.
+**Reviews.** `verify_kyo_node` records a `human:<name>` event only after
+the user confirms it in the client (MCP elicitation), so an agent can't
+claim a human review. Clients without elicitation use
+`kyo-cli verify_concept` at a terminal instead.
 
-## Samples
+**Freshness (§5.5).** A node is stale once `now >= stale_after`. A
+`stale_after` that doesn't parse is never fresh: Kyo reports it as stale,
+and `lint_catalogue` lists it as malformed.
 
-Each sample pairs a **recipe** (`samples/<name>/`, with the seed URLs and
-exact `enrich` command) with the **produced bundle** (`bundles/<name>/`)
-that the recipe generated. Open the recipe to reproduce; open the bundle
-to browse the result directly.
+**Lifecycle (§5.4).** `status` is `draft`, `stable` (the default) or
+`deprecated`; another value is kept and treated as not current. To retire a
+node, set `status: deprecated` and `superseded_by` to the node that
+replaces it (`update_kyo_node(node, status="deprecated",
+superseded_by=<id>)`). `search_knowledge(current_only=True)` follows
+`superseded_by` chains to the replacement, and leaves out deprecated nodes
+with no replacement and unknown statuses.
 
-- **GA4 Google Merchandise Store**: public e-commerce dataset, seeded
-  with canonical GA4 BigQuery Export documentation URLs.
-  · [recipe](samples/ga4_merch_store/README.md)
-  · [bundle](bundles/ga4/)
-  · [viz.html](bundles/ga4/viz.html)
-- **Stack Overflow**: public dataset (mirror of the Stack Exchange Data
-  Dump), seeded with the community's canonical schema references.
-  Exercises multi-concept enrichment from cross-cutting docs pages.
-  · [recipe](samples/stackoverflow/README.md)
-  · [bundle](bundles/stackoverflow/)
-  · [viz.html](bundles/stackoverflow/viz.html)
-- **Bitcoin (crypto)**: public dataset (blocks, transactions, inputs,
-  outputs) from the `bitcoin-etl` pipeline. Exercises cross-table
-  foreign-key relationships in prose.
-  · [recipe](samples/crypto_bitcoin/README.md)
-  · [bundle](bundles/crypto_bitcoin/)
-  · [viz.html](bundles/crypto_bitcoin/viz.html)
+**Sources (§5.1).** Kept with their credibility signals. A source whose
+`resource` names a concept in the bundle is a graph edge (below). Nodes
+pulled from Hindsight cite the memory as `hindsight:<bank>/<memory-id>`.
 
-## Visualize
+## Links and paths (§6)
 
-The `visualize` subcommand renders any OKF bundle as a **self-contained
-interactive HTML file**: one file, no backend, no install on the
-viewing side. Open it in any modern browser, share it as an artifact,
-host it on a static file server, or commit it next to the bundle (as
-this repo does).
+Body links (§6.1) and path fields (§6.2) resolve by the same rules: a value
+with a URI scheme is external, one starting with `/` resolves from the
+bundle root, and anything else from the file's directory. In a bundle that
+declares `okf_version` 0.2 or earlier, or none, a bare path field that
+doesn't resolve there is tried from the bundle root (the v0.2 rule).
 
-The viewer is itself a proof-of-concept _consumer_ of OKF, mirroring
-the way the reference agent is a proof-of-concept _producer_. OKF
-bundles can be consumed by anything that reads markdown; this is just
-one shape.
+The graph (§6.4) has an edge for each body link and for each path field
+that names a concept. OKF's edges are untyped; Kyo names each one:
 
-### What it shows
+| Edge from                                                   | Relation        |
+| ----------------------------------------------------------- | --------------- |
+| A body link                                                 | `references`    |
+| `superseded_by`                                             | `superseded_by` |
+| `sources[].resource`                                        | `derives_from`  |
+| `resource`, `computation`, `executor` / `attester.resource` | `references`    |
+| An `x-kyo-links` entry                                      | its `rel`       |
 
-- A **force-directed graph** of every concept in the bundle, with
-  colored nodes by type (datasets, tables, references, …) and directed
-  edges drawn from each cross-link in the markdown bodies.
-- A **detail panel** for the selected concept showing its frontmatter
-  (description, resource link, tags) and its rendered markdown body,
-  with internal `[…](/path/to/concept.md)` links rewired to navigate
-  within the viewer instead of following the path.
-- A **"Cited by" backlinks** list under each concept (computed from the
-  reverse of the link graph).
-- A **search box** (matches title, concept id, and tags), a **type
-  filter**, and switchable graph layouts (cose / concentric /
-  breadth-first / circle / grid).
+So that plain OKF consumers see Kyo's typed links too, Kyo writes each one
+that the body doesn't already make as an ordinary relative link, in a
+generated section between `<!-- kyo:links -->` and `<!-- /kyo:links -->`.
+Reading a file strips that section again. Broken links are kept (§6.1) and
+counted; `lint_catalogue` lists them.
 
-### Generate
+## Index and log files (§8, §9)
 
-```
-.venv/bin/python -m reference_agent visualize --bundle ./bundles/<name>
+`export_okf_bundle` writes an `index.md` in every directory. The root one
+declares `okf_version: "0.3"` and keeps the bundle metadata (§8.1: `title`,
+`description`, `license`, extensions) of the store's own root `index.md`,
+if it has one. Kyo writes no `log.md`: several devices share one bundle
+through a sync tool, and every write appending to one file would make sync
+conflicts.
+
+## Attested Computations (§10)
+
+Stored and round-tripped, and their path fields are graph edges. Kyo
+doesn't run executors or attesters, so it never presents a value as
+attested.
+
+## Validation and curation
+
+`validate_okf_bundle` (`kyo-cli validate_bundle`) runs the specification's
+own validator, vendored unmodified in `pkg/kyo_mcp/vendor/`. Errors break
+conformance (§11.1); warnings and info carry the validator's codes, such as
+`W116` for a path field that resolves nowhere or `I204` for a review older
+than the last change.
+
+`lint_catalogue` (`kyo-cli lint`) asks a different question: not whether
+the bundle follows the specification, but what in it needs a person's
+attention. Its checks are broken links, unresolved `superseded_by`,
+malformed or passed `stale_after`, outdated reviews, deprecated nodes with
+no replacement, unknown statuses, orphans, and nodes without a description,
+sources, or a current review. Every check reports its total, even when the
+list is cut at `limit`.
+
+## Upgrading a v0.2 bundle (§13)
+
+```bash
+kyo-cli upgrade_bundle                 # a dry run on the catalogue's bundle
+kyo-cli upgrade_bundle --write --title "My knowledge"
+kyo-cli upgrade_bundle path/to/bundle  # any other bundle
 ```
 
-That writes `bundles/<name>/viz.html`. Flags:
+It applies the steps of §13 that need no judgment: `okf_version: "0.3"`
+on the root `index.md` (created if missing), a leading `/` on path fields
+that resolve only through the v0.2 root fallback, no frontmatter on
+`log.md`, scalar `tags` as a list, an offset on date-times without one, and
+Kyo's keys under their `x-kyo-` names. It also repairs the placeholder
+sources Kyo 0.2 wrote (`kyo-cli` and `hindsight`). It reports the concepts
+whose trust tier v0.3 reads lower, and leaves adding `superseded_by` to you.
 
-| Flag       | Default               | Description                              |
-| ---------- | --------------------- | ---------------------------------------- |
-| `--bundle` | _(required)_          | Bundle root directory.                   |
-| `--out`    | `<bundle>/viz.html`   | Output HTML path.                        |
-| `--name`   | bundle directory name | Display name shown in the viewer header. |
+## Known limits
 
-Example, writing the output somewhere else and overriding the header:
-
-```
-.venv/bin/python -m reference_agent visualize \
-    --bundle ./bundles/crypto_bitcoin \
-    --out /tmp/btc.html \
-    --name "Bitcoin OKF"
-```
-
-### How it's built
-
-The HTML embeds the bundle as a JSON blob and uses
-[Cytoscape.js](https://js.cytoscape.org/) for the graph and
-[marked](https://marked.js.org/) for in-browser markdown rendering,
-both loaded from a CDN. No data leaves the page; the bundle is parsed
-once at generation time and serialized into the file.
-
-## Tests
-
-```
-.venv/bin/pytest
-```
+- **Kyo re-serializes a file it changes.** Keys and values are kept, but
+  the YAML layout and key order become Kyo's, and an absent `status` is
+  written as `stable`. §4 asks producers not to re-serialize unchanged
+  values; files Kyo doesn't change are left exactly as written.
+- **Concurrent edits** to one file from two devices are left to the sync
+  tool. A conflict copy is indexed as its own node, with a warning if it
+  repeats an `x-kyo-id`.
+- **Typed relationships** stay a Kyo extension: v0.3 defers them (§12.2).
