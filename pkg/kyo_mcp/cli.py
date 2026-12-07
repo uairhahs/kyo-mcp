@@ -21,6 +21,7 @@ Commands:
     trigger_consolidation
     trigger_reflection [query] [--concept-id ID]
     refresh [--allow-mass-removal]
+    lint [--check NAME ...] [--limit N] [--strict]
     export_bundle <out_dir> [--overwrite]
     import_bundle <bundle_dir>
     validate_bundle <bundle_dir> [--strict]
@@ -239,6 +240,19 @@ def cmd_refresh(args: argparse.Namespace) -> Any:
     return store.refresh(allow_mass_removal=args.allow_mass_removal)
 
 
+def cmd_lint(args: argparse.Namespace) -> Any:
+    """The curation report (kyo_mcp/lint.py). With --strict, exit 1 if any
+    selected check has findings."""
+    from kyo_mcp.lint import lint_catalogue
+
+    report = lint_catalogue(limit=args.limit, checks=args.check)
+    if args.strict and report["findings"]:
+        raise CommandError(
+            f"{report['findings']} finding(s): " + json.dumps(report["checks"])
+        )
+    return report
+
+
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
     """Export the catalogue as an OKF v0.3 bundle."""
     from kyo_mcp.bundle import export_bundle
@@ -375,6 +389,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("bundle_dir")
     p.add_argument("--strict", action="store_true", help="exit 1 on warnings too")
     p.set_defaults(func=cmd_validate_bundle)
+
+    p = subparsers.add_parser(
+        "lint", help="Curation report: what in the catalogue needs attention"
+    )
+    p.add_argument(
+        "--check",
+        action="append",
+        default=None,
+        help="Run only this check (repeatable); see kyo_mcp/lint.py CHECKS",
+    )
+    p.add_argument("--limit", type=int, default=20, help="Items listed per check")
+    p.add_argument("--strict", action="store_true", help="exit 1 on any finding")
+    p.set_defaults(func=cmd_lint)
 
     p = subparsers.add_parser("trigger_reflection")
     p.add_argument(

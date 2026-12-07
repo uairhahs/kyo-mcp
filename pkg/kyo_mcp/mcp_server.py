@@ -36,6 +36,8 @@ from kyo_mcp.database import (
     get_pending_deletion,
     query_catalog,
 )
+from kyo_mcp.lint import CHECKS
+from kyo_mcp.lint import lint_catalogue as lint_catalogue_report
 from kyo_mcp.okf_schema import (
     STATUSES,
     ConceptStatus,
@@ -939,6 +941,41 @@ async def validate_okf_bundle(bundle_dir: str) -> str:
     ):
         if result[key]:
             output += f"{title}:\n{_format_problems(result[key])}\n"
+    return output
+
+
+@kyo_tool(title="Curation report", read_only=True)
+async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) -> str:
+    """What in the catalogue needs a person's attention: broken links,
+    stale or unreviewed content, reviews older than the last change,
+    deprecated nodes with no replacement, orphans (no links in or out),
+    and nodes without a description or sources. Advice, not conformance:
+    see validate_okf_bundle for that.
+
+    `checks` picks some of: unreadable, broken_links,
+    superseded_by_unresolved, malformed_stale_after, stale,
+    review_outdated, deprecated_without_replacement, unknown_status,
+    orphans, no_description, no_sources, unverified, not_concepts. Each
+    check reports its total and up to `limit` nodes."""
+    try:
+        report = await _blocking(lint_catalogue_report, limit=limit, checks=checks)
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    output = (
+        f"Curation report for {report['bundle']}: {report['concepts']} "
+        f"concept(s), {report['findings']} finding(s)\n"
+    )
+    for name, result in report["checks"].items():
+        if not result["total"]:
+            continue
+        output += f"\n{name} ({result['total']}): {CHECKS[name]}\n"
+        for item in result["items"]:
+            label = f"{item['id']} {item['path']}" if item.get("id") else item["path"]
+            title = f" ({item['title']})" if item.get("title") else ""
+            detail = f": {item['detail']}" if item.get("detail") else ""
+            output += f"  - {label}{title}{detail}\n"
+        if result["total"] > len(result["items"]):
+            output += f"  ... and {result['total'] - len(result['items'])} more\n"
     return output
 
 

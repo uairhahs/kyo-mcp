@@ -14,6 +14,7 @@ READ_ONLY = {
     "check_hindsight_sync_status",
     "recall_from_hindsight",
     "validate_okf_bundle",
+    "lint_catalogue",
 }
 DESTRUCTIVE = {
     "update_kyo_node",

@@ -298,6 +298,23 @@ def _path_fields(row: Dict[str, Any]) -> List[Tuple[str, str]]:
     )
 
 
+def unresolved_path_fields(
+    row: Dict[str, Any], by_path: Dict[str, Any], fallback: bool
+) -> List[str]:
+    """`field: value` for each path field of a concept (other than
+    `superseded_by`) that names a concept file the bundle doesn't have."""
+    out = []
+    for field, value in _path_fields(row):
+        if field == "superseded_by":
+            continue
+        target = resolve_path_field(
+            value, row["bundle_path"], by_path.__contains__, fallback
+        )
+        if target is not None and target not in by_path:
+            out.append(f"{field}: {value}")
+    return out
+
+
 def _rebuild_links(db_path: Optional[Path]) -> int:
     """Re-derive the whole link table from the files' bodies, their path
     fields (§6.4) and `x-kyo-links`. Returns how many links point at no
