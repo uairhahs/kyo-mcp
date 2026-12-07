@@ -159,17 +159,9 @@ x-kyo-links:
 
 ## How it works
 
-```mermaid
-flowchart LR
-    client["MCP client<br/>(agent)"] -->|tools| server["Kyo MCP server"]
-    shell["kyo-cli"] --> store
-    server --> store["Store<br/>write file, then index"]
-    store <--> files[("OKF bundle<br/>markdown files")]
-    store --> index[("SQLite index<br/>FTS5, links, sync state")]
-    you["You: editor, git,<br/>sync tool"] <--> files
-    server -. optional .-> hindsight["Hindsight<br/>semantic recall"]
-    server -. optional .-> mnemosyne["Mnemosyne<br/>spaced repetition"]
-```
+<p align="center">
+  <img src="docs/assets/how.svg" alt="Agents, through MCP tools, and kyo-cli write through Kyo, which writes the file and then indexes it. You read and edit the same files directly. The files are the source of truth; the SQLite index is rebuilt from them. Optional sync to Hindsight and Mnemosyne." width="100%">
+</p>
 
 Every tool and CLI command first refreshes the index from the files. Only
 files whose size or modification time changed are re-read, and only those
