@@ -10,6 +10,7 @@ Commands:
     get_concept <concept_id>
     create_concept <label> <summary> [--content TEXT] [--type TYPE]
     create_link <source_id> <target_id> <link_type>
+    verify_concept <concept_id> [--by NAME]
     delete_concept <concept_id> [--local-only]
     sync_to_mnemosyne <concept_id>
     sync_to_hindsight <concept_id>
@@ -110,6 +111,20 @@ def cmd_create_link(args: argparse.Namespace) -> Any:
     }
 
 
+def cmd_verify_concept(args: argparse.Namespace) -> Any:
+    """Record a human review of a concept (OKF §5.2), making its trust tier
+    Human-Reviewed. The MCP tool asks the human to confirm instead; this is
+    the way in for clients that can't, run by a person at a terminal."""
+    import getpass
+
+    actor = (args.by or getpass.getuser()).strip().removeprefix("human:")
+    if not actor:
+        raise CommandError("Pass --by NAME: the reviewer's name")
+    if not store.verify_concept(args.concept_id, {"by": actor, "at": now_iso()}):
+        raise CommandError(f"Concept {args.concept_id} not found")
+    return {"verified": True, "concept_id": args.concept_id, "by": f"human:{actor}"}
+
+
 async def cmd_delete_concept(args: argparse.Namespace) -> Any:
     """Delete a concept, its links, and what it synced to the memory
     systems (unless --local-only). A failed remote delete keeps the concept
@@ -180,7 +195,11 @@ async def cmd_materialize_from_hindsight(args: argparse.Namespace) -> Any:
 async def cmd_sync_all(args: argparse.Namespace) -> Any:
     """Sync all concepts; --verify first checks every synced node's Hindsight
     document and resubmits any that is missing or holds another version."""
-    return await _bridge().sync_all_concepts(verify=args.verify)
+    bridge = _bridge()
+    stats = await bridge.sync_all_concepts(verify=args.verify)
+    # Exit status stays 0 so callers keep the counts of a partial sync;
+    # last_error (null when all went well) says something failed.
+    return {**stats, "last_error": bridge.last_error}
 
 
 async def cmd_trigger_consolidation(args: argparse.Namespace) -> Any:
@@ -208,7 +227,7 @@ async def cmd_trigger_reflection(args: argparse.Namespace) -> Any:
 
 def cmd_refresh(args: argparse.Namespace) -> Any:
     """Re-read the bundle and report what changed."""
-    return store.refresh()
+    return store.refresh(allow_mass_removal=args.allow_mass_removal)
 
 
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
@@ -270,6 +289,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("link_type")
     p.set_defaults(func=cmd_create_link)
 
+    p = subparsers.add_parser(
+        "verify_concept", help="Record that you reviewed a concept"
+    )
+    p.add_argument("concept_id")
+    p.add_argument("--by", default=None, help="Reviewer (default: your login)")
+    p.set_defaults(func=cmd_verify_concept)
+
     p = subparsers.add_parser("delete_concept")
     p.add_argument("concept_id")
     p.add_argument(
@@ -309,9 +335,16 @@ def build_parser() -> argparse.ArgumentParser:
         func=cmd_trigger_consolidation
     )
 
-    subparsers.add_parser(
+    p = subparsers.add_parser(
         "refresh", help="Re-read the bundle (the store) and report changes"
-    ).set_defaults(func=cmd_refresh)
+    )
+    p.add_argument(
+        "--allow-mass-removal",
+        action="store_true",
+        help="Remove the nodes of files deleted on purpose even when that is "
+        "most of the catalogue (refused otherwise, as an unmounted bundle)",
+    )
+    p.set_defaults(func=cmd_refresh)
 
     p = subparsers.add_parser("export_bundle", help="Export as an OKF v0.2 bundle")
     p.add_argument("out_dir")

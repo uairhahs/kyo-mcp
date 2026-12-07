@@ -95,17 +95,17 @@ kyo/
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `create_kyo_node`             | Create an OKF node (status, `stale_after`, sources, body)                                                          |
 | `get_kyo_node`                | Get a node as an OKF markdown bundle file or as Turtle RDF                                                         |
-| `update_kyo_node`             | Update some fields of a node, keeping its verification history                                                     |
+| `update_kyo_node`             | Update some fields of a node, keeping its verification history; `""` clears a field                                |
 | `delete_kyo_node`             | Delete a node, its links, and its synced memories                                                                  |
 | `link_kyo_nodes`              | Connect two nodes with a directed, typed edge                                                                      |
 | `unlink_kyo_nodes`            | Remove links between two nodes                                                                                     |
 | `get_node_links`              | List a node's incoming and/or outgoing links                                                                       |
 | `find_path`                   | Shortest chain of links between two nodes                                                                          |
 | `search_knowledge`            | Full-text search over title, description, tags, and body                                                           |
-| `verify_kyo_node`             | Mark a node as human-reviewed                                                                                      |
+| `verify_kyo_node`             | Mark a node as human-reviewed, after the user confirms it in the client (or use `kyo-cli verify_concept`)          |
 | `get_node_trust_status`       | Trust tier, freshness, and provenance metadata                                                                     |
 | `sync_to_mnemosyne`           | Sync a node to the spaced repetition system                                                                        |
-| `sync_to_hindsight`           | Queue a node for Hindsight fact extraction                                                                         |
+| `sync_to_hindsight`           | Queue a node (summary, tags and body) for Hindsight fact extraction                                                |
 | `check_hindsight_sync_status` | Check whether a queued Hindsight extraction has finished                                                           |
 | `recall_from_hindsight`       | Semantic search across synced concepts                                                                             |
 | `materialize_from_hindsight`  | Pull recalled Hindsight memories back in as catalogue nodes                                                        |
@@ -137,7 +137,11 @@ conformant bundle. This is tested against Google's own sample bundles
   tool. Every MCP tool and CLI command first re-reads changed files
   (`refresh_okf_bundle` / `kyo-cli refresh` shows the report). A file that
   doesn't parse keeps its last indexed version until it's fixed. Deleting a
-  file deletes the node. Its synced Hindsight and Mnemosyne memories are removed on
+  file deletes the node, but if two or more files are gone and they're more
+  than half the catalogue (an unmounted or half-synced bundle looks like
+  that), every tool refuses and nothing is removed until you confirm with
+  `refresh_okf_bundle(allow_mass_removal=True)` /
+  `kyo-cli refresh --allow-mass-removal`. Its synced Hindsight and Mnemosyne memories are removed on
   the next `sync_all_to_memory_systems`, or straight away with
   `delete_kyo_node` on its id. A new file needs no id: one is derived from its
   path, so every device indexing the same bundle agrees on it. Kyo writes
@@ -193,7 +197,10 @@ Limits:
 | `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a Hindsight reflect (default: `1200`); keep it above the server's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
 
 Every server process and the CLI can share one database; nothing is cached
-in memory, so writes from one are visible to the others immediately. The
+in memory, so writes from one are visible to the others immediately. Writes
+take an exclusive lock on a `<database>.lock` file beside the database, so
+they run one at a time across processes (POSIX only; on Windows the lock is
+per process). The
 schema is migrated automatically on first open.
 
 ## Dependencies
@@ -211,7 +218,10 @@ No system packaging ships with this repo. Build or run `pkg/` with uv
 (`uvx`, or `uv tool install` from the repo) and wrap it in whatever your
 system uses, e.g. a systemd unit running
 `kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
-`KYO_DATA_DIR` pointing at a writable state directory. Note that nixpkgs'
+`KYO_DATA_DIR` pointing at a writable state directory. The HTTP transports
+have no authentication, so a `--host` other than loopback is refused unless
+you pass `--allow-remote`; prefer keeping 127.0.0.1 behind an authenticating
+proxy. Note that nixpkgs'
 `mcp` is 1.x, too old for this server, so Nix users should build from
 `pkg/uv.lock` (e.g. with uv2nix) rather than from nixpkgs.
 

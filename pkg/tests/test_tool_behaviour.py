@@ -1,0 +1,173 @@
+"""Tool behaviour fixed after the 2026-12 audit: store work off the event
+loop, valid ids only, clearing fields, path arrows, and partial syncs
+reported as failures."""
+
+import asyncio
+import json
+import threading
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import tests.hindsight_fixtures as hindsight
+from kyo_mcp import store
+from kyo_mcp.bridge import BridgeLayer
+from kyo_mcp.bundle_format import is_valid_kyo_id
+from kyo_mcp.cli import run as cli_run
+from kyo_mcp.database import get_concept_by_id, query_catalog
+from kyo_mcp.mcp_server import (
+    create_kyo_node,
+    find_path,
+    link_kyo_nodes,
+    sync_all_to_memory_systems,
+    update_kyo_node,
+)
+from mcp.server.mcpserver.exceptions import ToolError
+
+
+async def make_node(title, **kwargs):
+    text = await create_kyo_node(title=title, description="d", **kwargs)
+    return text.split("Node created successfully: ")[1].split(" ")[0]
+
+
+# --- #6: store work doesn't block the event loop -----------------------------
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_the_store_lock_leaves_the_event_loop_free():
+    store.refresh()
+    held, release = threading.Event(), threading.Event()
+    signalled = []
+
+    def holder():  # another writer, holding the store
+        with store.locked():
+            held.set()
+            signalled.append(release.wait(5))
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    held.wait(5)
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while not release.is_set():
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    async def release_soon():
+        await asyncio.sleep(0.3)
+        release.set()
+
+    create = asyncio.create_task(make_node("Waits"))
+    await asyncio.gather(ticker(), release_soon())
+    node_id = await create
+    thread.join()
+    # Blocked on the lock in the event loop, release_soon couldn't run
+    # until the holder gave up on its own after 5 s.
+    assert signalled == [True]
+    assert ticks >= 10
+    assert get_concept_by_id(node_id)
+
+
+# --- #7: only valid ids are saved ---------------------------------------------
+
+
+def test_save_concept_rejects_an_id_it_could_never_find_again():
+    with pytest.raises(ValueError, match="Invalid concept id"):
+        store.save_concept(
+            {"id": "bad id/with slash", "type": "concept", "title": "X"}, "x\n"
+        )
+    assert query_catalog() == []
+    assert list(store.bundle_dir().rglob("*.md")) == []
+
+
+@pytest.mark.asyncio
+async def test_materialize_with_an_odd_memory_id_doesnt_duplicate():
+    response = MagicMock(status_code=200, text="")
+    response.json.return_value = hindsight.recall_response(
+        [hindsight.recall_result(id="mem with/odd chars", text="A recalled fact")]
+    )
+    with patch("httpx.AsyncClient.request", new=AsyncMock(return_value=response)):
+        first = await BridgeLayer().materialize_from_hindsight("fact")
+        second = await BridgeLayer().materialize_from_hindsight("fact")
+    assert first["created"] == 1
+    assert second == {"recalled": 1, "touched": 1, "created": 0}
+    (row,) = query_catalog()
+    assert is_valid_kyo_id(row["id"]) and row["id"].startswith("kyo-recall-")
+
+
+# --- #8: fields can be cleared ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_empty_string_clears_resource_and_stale_after():
+    node_id = await make_node(
+        "Clearable", resource_uri="https://example.com", stale_after="2030-01-01"
+    )
+    await update_kyo_node(node_id, title="Renamed")  # None: unchanged
+    row = get_concept_by_id(node_id)
+    assert row["resource"]["uri"] == "https://example.com"
+    assert row["stale_after"].startswith("2030-01-01")
+
+    await update_kyo_node(node_id, resource_uri="", stale_after="")
+    row = get_concept_by_id(node_id)
+    assert not row.get("resource") and not row.get("stale_after")
+    assert row["title"] == "Renamed"
+
+
+# --- #9: undirected paths draw arrows the way links point ---------------------
+
+
+@pytest.mark.asyncio
+async def test_undirected_path_shows_backward_links():
+    a, b, c = [await make_node(t) for t in ("A", "B", "C")]
+    await link_kyo_nodes(a, b, "references")
+    await link_kyo_nodes(b, c, "derives_from")
+    forward = await find_path(a, c)
+    assert "-[references]->" in forward and "-[derives_from]->" in forward
+    backward = await find_path(c, a, directed=False)
+    assert "<-[derives_from]-" in backward and "<-[references]-" in backward
+    assert "]->" not in backward
+
+
+# --- #10: a partial sync is reported as a failure -----------------------------
+
+
+def _failing_sync(stats):
+    async def sync_all_concepts(self, verify=False):
+        self.last_error = "Hindsight API error: 500"
+        return stats
+
+    return patch.object(BridgeLayer, "sync_all_concepts", sync_all_concepts)
+
+
+STATS = {
+    "total": 3,
+    "mnemosyne_success": 3,
+    "hindsight_success": 2,
+    "hindsight_completed": 0,
+    "hindsight_verified": 0,
+    "hindsight_stale": 0,
+    "hindsight_unverified": 0,
+    "deletions_completed": 0,
+    "deletions_failed": 0,
+}
+
+
+@pytest.mark.asyncio
+async def test_sync_all_tool_errors_with_the_counts():
+    with _failing_sync(STATS):
+        with pytest.raises(ToolError) as error:
+            await sync_all_to_memory_systems()
+    assert "Queued or current in Hindsight: 2" in str(error.value)
+    assert "Hindsight API error: 500" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_cli_sync_all_reports_last_error_and_keeps_exit_zero(capsys):
+    # pi's kyo_sync_all treats a non-zero exit as a failure with no counts.
+    with _failing_sync(STATS):
+        assert await cli_run(["sync_all"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["last_error"] == "Hindsight API error: 500"
+    assert out["hindsight_success"] == 2

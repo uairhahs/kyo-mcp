@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from kyo_mcp import store
+from kyo_mcp.bundle_format import is_valid_kyo_id, strip_links_block
 from kyo_mcp.common import GENERATOR, now_iso
 from kyo_mcp.database import (
     clear_hindsight_operation,
@@ -55,6 +56,22 @@ def _content_hash(content: str) -> str:
     every node on every call regardless of whether anything actually
     changed."""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def hindsight_content(concept: OKFConcept, body: Optional[str]) -> str:
+    """The text retained in Hindsight for a concept: its title, description
+    and tags, then its markdown body, which is where most of a concept's
+    facts are. A body that only repeats the title and description (the
+    default one Kyo generates) is left out, so such a node's content is
+    unchanged from before bodies were sent. Kyo's generated links section
+    is not knowledge and is never sent."""
+    content = f"{concept.title}: {concept.description or ''}"
+    if concept.tags:
+        content += f"\nTags: {', '.join(concept.tags)}"
+    text = strip_links_block(body or "").strip()
+    if text and text != concept.default_body().strip():
+        content += f"\n\n{text}"
+    return content
 
 
 # Every call into Hindsight sets this timeout: without one, a slow or
@@ -376,7 +393,9 @@ class BridgeLayer:
         # still gets the content in.
         return str(uuid.uuid4()), False
 
-    async def sync_concept_to_hindsight(self, concept: OKFConcept) -> bool:
+    async def sync_concept_to_hindsight(
+        self, concept: OKFConcept, body: Optional[str] = None
+    ) -> bool:
         """Submit an OKF concept to Hindsight for fact extraction.
 
         Submits with Hindsight's `async=true` retain mode, which returns as
@@ -389,6 +408,7 @@ class BridgeLayer:
 
         Args:
             concept: The OKF concept to sync
+            body: its markdown body; read from the catalogue when omitted
 
         Returns:
             True if the submission was accepted (queued or already
@@ -397,10 +417,10 @@ class BridgeLayer:
             check_hindsight_operation to find out when it has.
         """
         try:
-            # Prepare content for Hindsight
-            content = f"{concept.title}: {concept.description or ''}"
-            if concept.tags:
-                content += f"\nTags: {', '.join(concept.tags)}"
+            if body is None:
+                row = get_concept_by_id(concept.id, db_path=self.db_path) or {}
+                body = row.get("body_text")
+            content = hindsight_content(concept, body)
 
             # Skip if this exact content was already synced (see the
             # matching check in sync_concept_to_mnemosyne for why).
@@ -719,8 +739,12 @@ class BridgeLayer:
                 stats["touched"] += 1
                 continue
 
-            memory_id = result.get("id") or _content_hash(text)
+            memory_id = str(result.get("id") or _content_hash(text))
             new_id = f"kyo-recall-{memory_id[:12]}"
+            if not is_valid_kyo_id(new_id):
+                # Hindsight's ids are UUIDs; anything else is hashed, so
+                # the id stays stable across recalls and valid on disk.
+                new_id = f"kyo-recall-{_content_hash(memory_id)[:12]}"
 
             # Already materialized by an earlier call (same Hindsight
             # memory id, deterministic new_id): touch it rather than
@@ -743,7 +767,11 @@ class BridgeLayer:
                     {"id": result.get("id") or new_id, "resource": "hindsight"}
                 ],
             }
-            store.save_concept(concept_dict, text, db_path=self.db_path)
+            # A file write under the store's cross-process lock: off the
+            # event loop, like Mnemosyne's calls.
+            await asyncio.to_thread(
+                store.save_concept, concept_dict, text, db_path=self.db_path
+            )
             stats["created"] += 1
 
         return stats
@@ -889,10 +917,9 @@ class BridgeLayer:
             "deletions_failed": 0,
         }
         try:
-            concepts = [
-                OKFConcept.model_validate(c)
-                for c in query_catalog(db_path=self.db_path)
-            ]
+            rows = query_catalog(db_path=self.db_path)
+            concepts = [OKFConcept.model_validate(c) for c in rows]
+            bodies = [r.get("body_text") or "" for r in rows]
             stats["total"] = len(concepts)
 
             async with httpx.AsyncClient() as client:
@@ -926,7 +953,10 @@ class BridgeLayer:
                     mnemosyne_ok, hindsight_results = await asyncio.gather(
                         mnemosyne_all(),
                         self._gather_limited(
-                            [self.sync_concept_to_hindsight(c) for c in concepts]
+                            [
+                                self.sync_concept_to_hindsight(c, body)
+                                for c, body in zip(concepts, bodies, strict=True)
+                            ]
                         ),
                     )
                     stats["mnemosyne_success"] = mnemosyne_ok

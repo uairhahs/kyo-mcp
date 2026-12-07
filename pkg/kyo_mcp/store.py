@@ -24,12 +24,18 @@ Safety rules:
   under its path-derived id, with a warning.
 """
 
+import contextlib
 import hashlib
 import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: in-process locking only
+    fcntl = None  # type: ignore[assignment]
 
 from kyo_mcp import database as db
 from kyo_mcp.bundle_format import (
@@ -51,6 +57,9 @@ from kyo_mcp.bundle_format import (
 from kyo_mcp.okf_schema import OKFConcept, render_document
 
 _lock = threading.RLock()
+# Lock file -> (open descriptor, nesting depth) for the locks this process
+# holds. Guarded by _lock, which is held for as long as any entry exists.
+_held: Dict[Path, Tuple[int, int]] = {}
 
 
 def bundle_dir(db_path: Optional[Path] = None) -> Path:
@@ -66,6 +75,46 @@ def bundle_dir(db_path: Optional[Path] = None) -> Path:
 
 def concept_file(bundle_path: str, db_path: Optional[Path] = None) -> Path:
     return bundle_dir(db_path) / f"{bundle_path}.md"
+
+
+def _lock_file(db_path: Optional[Path]) -> Path:
+    path = Path(db_path) if db_path is not None else db.default_db_path()
+    path = path.expanduser().resolve()
+    return path.with_name(f"{path.name}.lock")
+
+
+@contextlib.contextmanager
+def locked(db_path: Optional[Path] = None) -> Iterator[None]:
+    """Hold the store's lock: one writer at a time across threads and
+    processes. Every MCP server process and the CLI share one store, and a
+    write is several steps (refresh, choose a free path, write the file,
+    re-index), so without this two processes can pick the same path and
+    one silently replaces the other's file. Reentrant within a thread.
+
+    An exclusive flock on a file beside the database; it is released when
+    the descriptor closes, so a crashed process never leaves it held.
+    """
+    with _lock:
+        file = _lock_file(db_path)
+        fd, depth = _held.get(file, (-1, 0))
+        if depth == 0:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(file, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+            except BaseException:
+                os.close(fd)
+                raise
+        _held[file] = (fd, depth + 1)
+        try:
+            yield
+        finally:
+            if depth == 0:
+                del _held[file]
+                os.close(fd)
+            else:
+                _held[file] = (fd, depth)
 
 
 # --- Files -------------------------------------------------------------------
@@ -291,11 +340,47 @@ class BundleMismatchError(RuntimeError):
     """The bundle directory looks like a different store than the index's."""
 
 
-def refresh(db_path: Optional[Path] = None) -> Dict[str, Any]:
+class MassRemovalError(RuntimeError):
+    """A refresh would remove most of the catalogue because its files are
+    gone, which looks like an unmounted or half-synced bundle rather than
+    deliberate deletions."""
+
+
+def _check_removals(vanished: List[str], filed: int, root: Path) -> None:
+    """Refuse a refresh that would drop most of the catalogue at once.
+
+    A file that's gone removes its node and tombstones its synced memories,
+    which the next sync deletes from Hindsight and Mnemosyne for good. An
+    unmounted drive leaves an empty directory at the same path, and a sync
+    tool or a git checkout can leave a bundle half there, so mass
+    disappearance is treated as a fault until confirmed with
+    allow_mass_removal. Refused: two or more files gone that are more than
+    half the catalogue (an emptied bundle included). A single file gone is
+    always taken as a deliberate deletion.
+    """
+    count = len(vanished)
+    if count < 2 or count * 2 <= filed:
+        return
+    sample = ", ".join(f"{p}.md" for p in sorted(vanished)[:5])
+    more = f" and {count - 5} more" if count > 5 else ""
+    raise MassRemovalError(
+        f"{count} of {filed} concept files are gone from {root} ({sample}{more}); "
+        "no node was removed. If the bundle is unmounted or still syncing, "
+        "restore it. If you deleted them on purpose, run refresh_okf_bundle "
+        "with allow_mass_removal=True (kyo-cli refresh --allow-mass-removal)."
+    )
+
+
+def refresh(
+    db_path: Optional[Path] = None, allow_mass_removal: bool = False
+) -> Dict[str, Any]:
     """Bring the index in line with the bundle. Returns what changed, plus
     files that couldn't be indexed (`errors`) and identity conflicts
-    (`warnings`)."""
-    with _lock:
+    (`warnings`).
+
+    Raises MassRemovalError, changing nothing, if most of the catalogue's
+    files are gone (see _check_removals), unless allow_mass_removal."""
+    with locked(db_path):
         root = bundle_dir(db_path)
         root.mkdir(parents=True, exist_ok=True)
         _check_bundle_root(root, db_path)
@@ -380,14 +465,23 @@ def refresh(db_path: Optional[Path] = None) -> Dict[str, Any]:
 
         # Remove concepts whose file is gone (unless the same id moved to
         # another file) or whose file now holds a different concept.
+        removals: List[str] = []
+        vanished: List[str] = []
         for path, row in by_path.items():
             gone = path not in files and row.get("file_stamp")
             replaced = path in ids and ids[path] != row["id"]
             if (gone or replaced) and row["id"] not in claimed:
-                # Removed outside Kyo's delete tool, so its synced memories
-                # (if any) still exist: leave a tombstone for the next sync.
-                db.delete_concept(row["id"], db_path=db_path, tombstone=True)
-                report["removed"] += 1
+                removals.append(row["id"])
+                if gone:
+                    vanished.append(path)
+        if not allow_mass_removal:
+            filed = sum(1 for r in by_path.values() if r.get("file_stamp"))
+            _check_removals(vanished, filed, root)
+        for node_id in removals:
+            # Removed outside Kyo's delete tool, so its synced memories
+            # (if any) still exist: leave a tombstone for the next sync.
+            db.delete_concept(node_id, db_path=db_path, tombstone=True)
+            report["removed"] += 1
 
         for path, (concept, body, file, data) in parsed.items():
             links = concept.metadata.get(KYO_LINKS_KEY)
@@ -442,11 +536,15 @@ def save_concept(
     the file keeps its path, and `body` / `kyo_links` default to the
     current ones. Returns the indexed concept.
     """
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         concept = OKFConcept.model_validate(concept_dict)
         if not concept.id:
             raise ValueError("Concept id is required")
+        if not is_valid_kyo_id(concept.id):
+            # Refresh would index the file under a path-derived id instead,
+            # so this id would never be found again.
+            raise ValueError(f"Invalid concept id {concept.id!r}")
         existing = db.get_concept_by_id(concept.id, db_path=db_path)
         if existing and create:
             raise db.ConceptExistsError(f"Concept {concept.id} already exists")
@@ -498,7 +596,7 @@ def update_concept(
 ) -> Optional[Dict[str, Any]]:
     """Apply a partial update. Returns the updated concept, or None if it
     doesn't exist. No changes and no body just marks it recently used."""
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
@@ -515,7 +613,7 @@ def verify_concept(
 ) -> bool:
     """Record a human verification event (§5.2). `by` may be given bare
     ("alice") or already prefixed ("human:alice")."""
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
@@ -537,7 +635,7 @@ def delete_concept(
     still need removing (see database.delete_concept). Pass False when they
     were already removed, or are deliberately being kept.
     """
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         row = db.get_concept_by_id(concept_id, db_path=db_path)
         if row is None:
@@ -567,7 +665,7 @@ def add_link(
     source_id: str, target_id: str, relation: str, db_path: Optional[Path] = None
 ) -> None:
     """Add a typed link: a `kyo_links` entry in the source's file."""
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         source = db.get_concept_by_id(source_id, db_path=db_path)
         target = db.get_concept_by_id(target_id, db_path=db_path)
@@ -589,7 +687,7 @@ def remove_link(
     """Remove typed links from source to target (only `relation` if given).
     Returns (how many were removed, whether the source's body still links
     to the target): a body link is text, so only an edit removes it."""
-    with _lock:
+    with locked(db_path):
         refresh(db_path)
         source = db.get_concept_by_id(source_id, db_path=db_path)
         target = db.get_concept_by_id(target_id, db_path=db_path)
@@ -622,6 +720,9 @@ def read_concept_file(concept_id: str, db_path: Optional[Path] = None) -> Option
 
 
 __all__ = [
+    "BundleMismatchError",
+    "MassRemovalError",
+    "locked",
     "bundle_dir",
     "concept_file",
     "refresh",
