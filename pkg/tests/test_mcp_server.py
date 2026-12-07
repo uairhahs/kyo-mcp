@@ -9,6 +9,7 @@ from kyo_mcp.bridge import BridgeLayer
 from kyo_mcp.common import GENERATOR
 from kyo_mcp.database import get_concept_by_id
 from kyo_mcp.mcp_server import (
+    VerificationConfirmation,
     create_kyo_node,
     delete_kyo_node,
     find_path,
@@ -23,7 +24,15 @@ from kyo_mcp.mcp_server import (
     update_kyo_node,
     verify_kyo_node,
 )
+from mcp.server.elicitation import AcceptedElicitation
 from mcp.server.mcpserver.exceptions import ToolError
+
+
+def confirmed(reviewer):
+    """The user's answer to verify_kyo_node's confirmation form."""
+    return AcceptedElicitation(
+        data=VerificationConfirmation(reviewed=True, reviewer=reviewer)
+    )
 
 
 def node_id_of(result: str) -> str:
@@ -131,7 +140,7 @@ class TestUpdateAndDelete:
     @pytest.mark.asyncio
     async def test_update_keeps_verification(self):
         node_id = await make_node("Verified Then Edited")
-        await verify_kyo_node(node_id, "alice")
+        await verify_kyo_node(node_id, confirmed("alice"))
         await update_kyo_node(node_id, description="Edited")
         assert "Human-Reviewed" in await get_node_trust_status(node_id)
 
@@ -285,7 +294,7 @@ class TestVerifyKyoNode:
     @pytest.mark.asyncio
     async def test_verify_node(self):
         node_id = await make_node("Verify Me")
-        verify_result = await verify_kyo_node(node_id, "alice")
+        verify_result = await verify_kyo_node(node_id, confirmed("alice"))
         assert "Human-Reviewed" in verify_result
         assert "human:alice" in verify_result
 
@@ -293,13 +302,13 @@ class TestVerifyKyoNode:
     async def test_verify_prefixed_actor(self):
         """Regression: an already-prefixed actor was stored as human:human:x."""
         node_id = await make_node("Prefixed")
-        await verify_kyo_node(node_id, "human:bob")
+        await verify_kyo_node(node_id, confirmed("human:bob"))
         assert get_concept_by_id(node_id)["verified"][0]["by"] == "human:bob"
 
     @pytest.mark.asyncio
     async def test_verify_nonexistent(self):
         with pytest.raises(ToolError, match="not found"):
-            await verify_kyo_node("nonexistent", "alice")
+            await verify_kyo_node("nonexistent", confirmed("alice"))
 
 
 class TestGetNodeTrustStatus:
@@ -313,7 +322,7 @@ class TestGetNodeTrustStatus:
     @pytest.mark.asyncio
     async def test_verified_status(self):
         node_id = await make_node("Verified Node")
-        await verify_kyo_node(node_id, "bob")
+        await verify_kyo_node(node_id, confirmed("bob"))
         assert "Human-Reviewed" in await get_node_trust_status(node_id)
 
     @pytest.mark.asyncio

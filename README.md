@@ -102,10 +102,10 @@ kyo/
 | `get_node_links`              | List a node's incoming and/or outgoing links                                                                       |
 | `find_path`                   | Shortest chain of links between two nodes                                                                          |
 | `search_knowledge`            | Full-text search over title, description, tags, and body                                                           |
-| `verify_kyo_node`             | Mark a node as human-reviewed                                                                                      |
+| `verify_kyo_node`             | Mark a node as human-reviewed, after the user confirms it in the client (or use `kyo-cli verify_concept`)          |
 | `get_node_trust_status`       | Trust tier, freshness, and provenance metadata                                                                     |
 | `sync_to_mnemosyne`           | Sync a node to the spaced repetition system                                                                        |
-| `sync_to_hindsight`           | Queue a node for Hindsight fact extraction                                                                         |
+| `sync_to_hindsight`           | Queue a node (summary, tags and body) for Hindsight fact extraction                                                |
 | `check_hindsight_sync_status` | Check whether a queued Hindsight extraction has finished                                                           |
 | `recall_from_hindsight`       | Semantic search across synced concepts                                                                             |
 | `materialize_from_hindsight`  | Pull recalled Hindsight memories back in as catalogue nodes                                                        |

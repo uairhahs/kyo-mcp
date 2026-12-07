@@ -10,6 +10,7 @@ Commands:
     get_concept <concept_id>
     create_concept <label> <summary> [--content TEXT] [--type TYPE]
     create_link <source_id> <target_id> <link_type>
+    verify_concept <concept_id> [--by NAME]
     delete_concept <concept_id> [--local-only]
     sync_to_mnemosyne <concept_id>
     sync_to_hindsight <concept_id>
@@ -108,6 +109,20 @@ def cmd_create_link(args: argparse.Namespace) -> Any:
         "target_id": args.target_id,
         "link_type": args.link_type,
     }
+
+
+def cmd_verify_concept(args: argparse.Namespace) -> Any:
+    """Record a human review of a concept (OKF §5.2), making its trust tier
+    Human-Reviewed. The MCP tool asks the human to confirm instead; this is
+    the way in for clients that can't, run by a person at a terminal."""
+    import getpass
+
+    actor = (args.by or getpass.getuser()).strip().removeprefix("human:")
+    if not actor:
+        raise CommandError("Pass --by NAME: the reviewer's name")
+    if not store.verify_concept(args.concept_id, {"by": actor, "at": now_iso()}):
+        raise CommandError(f"Concept {args.concept_id} not found")
+    return {"verified": True, "concept_id": args.concept_id, "by": f"human:{actor}"}
 
 
 async def cmd_delete_concept(args: argparse.Namespace) -> Any:
@@ -269,6 +284,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("target_id")
     p.add_argument("link_type")
     p.set_defaults(func=cmd_create_link)
+
+    p = subparsers.add_parser(
+        "verify_concept", help="Record that you reviewed a concept"
+    )
+    p.add_argument("concept_id")
+    p.add_argument("--by", default=None, help="Reviewer (default: your login)")
+    p.set_defaults(func=cmd_verify_concept)
 
     p = subparsers.add_parser("delete_concept")
     p.add_argument("concept_id")

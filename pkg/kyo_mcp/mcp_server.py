@@ -18,7 +18,7 @@ import functools
 import itertools
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
 from kyo_mcp import store
@@ -41,8 +41,15 @@ from kyo_mcp.okf_schema import (
     trust_tier,
 )
 from kyo_mcp.ontology import export_to_rdf_turtle
+from mcp.server.elicitation import (
+    AcceptedElicitation,
+    CancelledElicitation,
+    DeclinedElicitation,
+)
+from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
+from pydantic import BaseModel, Field
 
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
@@ -340,14 +347,74 @@ async def search_knowledge(
     return output
 
 
+class VerificationConfirmation(BaseModel):
+    """What the human fills in to confirm a review (elicitation form)."""
+
+    reviewed: bool = Field(
+        description="I have reviewed this node's content and it is correct"
+    )
+    reviewer: str = Field(description="Your name, recorded as human:<name>")
+
+
+def _can_elicit(ctx: Context) -> bool:
+    elicitation = getattr(ctx.client_capabilities, "elicitation", None)
+    return elicitation is not None and (
+        elicitation.form is not None or elicitation.url is None
+    )
+
+
+def _confirm_review(
+    node_id: str, ctx: Context
+) -> Optional[Elicit[VerificationConfirmation]]:
+    """Ask the user to confirm a review, or None if the client can't ask."""
+    if not _can_elicit(ctx):
+        return None
+    node = get_concept_by_id(node_id) or {}
+    return Elicit(
+        f'Mark "{node.get("title") or node_id}" ({node_id}) as reviewed by you? '
+        "Its trust tier becomes Human-Reviewed.",
+        VerificationConfirmation,
+    )
+
+
+ReviewAnswer = Optional[
+    AcceptedElicitation[VerificationConfirmation]
+    | DeclinedElicitation
+    | CancelledElicitation
+]
+
+
 @kyo_tool
-async def verify_kyo_node(node_id: str, human_actor: str) -> str:
-    """Mark a node as human-verified to shift its trust tier to 'Human-Reviewed' (OKF §5.3)."""
-    # Stored as "human:<actor>"; a "human:" prefix on the input is accepted.
-    event = {"by": human_actor, "at": now_iso()}
-    if not store.verify_concept(node_id, event):
+async def verify_kyo_node(
+    node_id: str, answer: Annotated[ReviewAnswer, Resolve(_confirm_review)]
+) -> str:
+    """Mark a node as human-verified, shifting its trust tier to
+    'Human-Reviewed' (OKF §5.3).
+
+    This asks the user to confirm in the client (MCP elicitation): the user,
+    not the calling agent, attests to the review and gives the reviewer's
+    name. It fails if the client can't ask, or the user declines; the user
+    can then run `kyo-cli verify_concept <node_id>` instead."""
+    _require_node(node_id)
+    fallback = f"run `kyo-cli verify_concept {node_id}` in a terminal instead"
+    # A resolver that returns a plain value (None here: the client can't
+    # ask) reaches the tool as an accepted answer carrying that value.
+    if answer is None or (
+        isinstance(answer, AcceptedElicitation) and answer.data is None
+    ):
+        raise ToolError(
+            "Verifying needs the user's confirmation, and this client can't "
+            f"ask for it (no form elicitation); {fallback}."
+        )
+    if not isinstance(answer, AcceptedElicitation) or not answer.data.reviewed:
+        raise ToolError(
+            f"Not verified: the user didn't confirm. To verify, {fallback}."
+        )
+    actor = answer.data.reviewer.strip().removeprefix("human:")
+    if not actor:
+        raise ToolError("Not verified: no reviewer name was given.")
+    if not store.verify_concept(node_id, {"by": actor, "at": now_iso()}):
         raise ToolError(f"Node {node_id} not found in catalogue.")
-    actor = human_actor.removeprefix("human:")
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
 
