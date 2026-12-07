@@ -113,6 +113,9 @@ LLM_TIMEOUT = 180
 # Status polls don't touch the LLM pipeline, so they can fail fast.
 STATUS_TIMEOUT = 30
 
+# Documents per page when sync_all --verify lists the bank for orphans.
+DOCUMENT_PAGE_SIZE = 100
+
 # How many spent operation ids _hindsight_operation_id skips before it gives
 # up on the derived chain and submits under a random id.
 MAX_SPENT_OPERATION_IDS = 5
@@ -929,7 +932,62 @@ class BridgeLayer:
                     "another version; resubmitting"
                 )
 
-    async def sync_all_concepts(self, verify: bool = False) -> Dict[str, int]:
+    async def _list_hindsight_documents(self) -> Optional[List[str]]:
+        """The ids of every document in the bank, read page by page; None
+        when the listing fails."""
+        ids: List[str] = []
+        offset = 0
+        try:
+            while True:
+                response = await self._hindsight_request(
+                    "GET",
+                    f"documents?limit={DOCUMENT_PAGE_SIZE}&offset={offset}",
+                    timeout=STATUS_TIMEOUT,
+                )
+                if response.status_code != 200:
+                    logger.warning(
+                        f"Listing Hindsight documents: {response.status_code} "
+                        f"{response.text}"
+                    )
+                    return None
+                page = response.json()
+                items = page.get("items") or []
+                ids += [str(item["id"]) for item in items if item.get("id")]
+                offset += len(items)
+                if not items or offset >= int(page.get("total") or 0):
+                    return ids
+        except Exception as e:
+            logger.warning(f"Listing Hindsight documents: {e}")
+            return None
+
+    async def _find_hindsight_orphans(
+        self, concepts: List[OKFConcept], stats: Dict[str, Any]
+    ) -> None:
+        """Record the bank's documents that no node owns. A node owns the
+        document named by its id; a node deleted from the catalogue keeps
+        its document until process_pending_deletions removes it. Anything
+        else (documents synced before Kyo sent node ids, or written to the
+        bank by another client) is reported, never deleted: the bank may
+        hold memories that aren't Kyo's to remove."""
+        documents = await self._list_hindsight_documents()
+        if documents is None:
+            stats["hindsight_orphans"] = None
+            stats["hindsight_orphan_ids"] = None
+            return
+        owned = {c.id for c in concepts}
+        owned |= {
+            row["node_id"] for row in list_pending_deletions(db_path=self.db_path)
+        }
+        orphans = sorted(d for d in documents if d not in owned)
+        stats["hindsight_orphans"] = len(orphans)
+        stats["hindsight_orphan_ids"] = orphans
+        if orphans:
+            logger.warning(
+                f"{len(orphans)} Hindsight document(s) belong to no node: "
+                f"{', '.join(orphans)}"
+            )
+
+    async def sync_all_concepts(self, verify: bool = False) -> Dict[str, Any]:
         """Sync all concepts from the database to external systems.
 
         In-flight Hindsight operations are polled first, so any that have
@@ -942,7 +1000,9 @@ class BridgeLayer:
         is checked first (one status request per node): if its document is
         missing or holds another version, the record is cleared and the node
         is resubmitted in this same run. A node whose check fails is left
-        as recorded and counted as unverified.
+        as recorded and counted as unverified. Verify also lists the bank
+        and reports documents that no node owns (see
+        _find_hindsight_orphans); it doesn't delete them.
 
         Returns:
             Dictionary of counts: total, mnemosyne_success,
@@ -950,11 +1010,14 @@ class BridgeLayer:
             hindsight_completed (in-flight operations found finished),
             hindsight_verified / hindsight_stale / hindsight_unverified
             (verify only: documents confirmed, found missing or another
-            version and resubmitted, or not checkable), and
+            version and resubmitted, or not checkable),
+            hindsight_orphans / hindsight_orphan_ids (verify only: the
+            bank's documents that no node owns, reported and left in
+            place; None when the bank could not be listed), and
             deletions_completed / deletions_failed (memories of concepts
             removed outside the delete tool, see process_pending_deletions)
         """
-        stats = {
+        stats: Dict[str, Any] = {
             "total": 0,
             "mnemosyne_success": 0,
             "hindsight_success": 0,
@@ -962,6 +1025,8 @@ class BridgeLayer:
             "hindsight_verified": 0,
             "hindsight_stale": 0,
             "hindsight_unverified": 0,
+            "hindsight_orphans": 0,
+            "hindsight_orphan_ids": [],
             "deletions_completed": 0,
             "deletions_failed": 0,
         }
@@ -988,6 +1053,7 @@ class BridgeLayer:
                     )
                     if verify:
                         await self._verify_hindsight_documents(concepts, stats)
+                        await self._find_hindsight_orphans(concepts, stats)
 
                     # Hindsight submissions are independent network calls,
                     # so they run concurrently. Mnemosyne's remember() runs

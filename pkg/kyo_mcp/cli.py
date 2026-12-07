@@ -207,7 +207,8 @@ async def cmd_materialize_from_hindsight(args: argparse.Namespace) -> Any:
 
 async def cmd_sync_all(args: argparse.Namespace) -> Any:
     """Sync all concepts; --verify first checks every synced node's Hindsight
-    document and resubmits any that is missing or holds another version."""
+    document and resubmits any that is missing or holds another version, and
+    reports the bank's documents that no node owns (hindsight_orphan_ids)."""
     bridge = _bridge()
     stats = await bridge.sync_all_concepts(verify=args.verify)
     # Exit status stays 0 so callers keep the counts of a partial sync;
@@ -374,7 +375,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--verify",
         action="store_true",
-        help="check each synced node's Hindsight document first (one request per node)",
+        help=(
+            "check each synced node's Hindsight document first (one request "
+            "per node), and report documents no node owns"
+        ),
     )
     p.set_defaults(func=cmd_sync_all)
     subparsers.add_parser("trigger_consolidation").set_defaults(

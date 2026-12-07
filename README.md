@@ -340,6 +340,10 @@ Syncing is asynchronous: `sync_to_hindsight` queues the node and returns,
 and `check_hindsight_sync_status` or the next `sync_all_to_memory_systems`
 records when extraction finishes. Unchanged nodes are skipped, and the
 memories of nodes deleted outside Kyo are removed on the next full sync.
+`sync_all --verify` also checks each node's document in Hindsight, resubmits
+any that is missing or out of date, and reports documents in the bank that
+no node owns, such as memories synced before Kyo sent node ids. It leaves
+those in place, since the bank may hold memories Kyo didn't write.
 
 ## Running as a service
 

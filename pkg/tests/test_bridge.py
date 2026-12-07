@@ -528,14 +528,37 @@ class _FakeHindsight:
     """A Hindsight that knows some operations and holds some documents,
     routing each request by method and path."""
 
-    def __init__(self, operations=None, documents=None):
+    def __init__(self, operations=None, documents=None, page_size=100):
         self.operations = dict(operations or {})
         self.documents = dict(documents or {})  # node id -> content_hash
         self.broken = set()  # document ids whose check fails
+        self.listing_broken = False
+        self.page_size = page_size  # the server's cap on one listing page
+        self.listed = 0  # listing requests answered
         self.posted = []
+
+    def _listing(self, query):
+        if self.listing_broken:
+            return _mock_response(500, text="boom")
+        params = dict(p.split("=", 1) for p in query.split("&"))
+        offset = int(params.get("offset", 0))
+        limit = min(int(params.get("limit", 100)), self.page_size)
+        ids = sorted(self.documents)
+        self.listed += 1
+        return _mock_response(
+            200,
+            {
+                "items": [{"id": i} for i in ids[offset : offset + limit]],
+                "total": len(ids),
+                "limit": limit,
+                "offset": offset,
+            },
+        )
 
     def __call__(self, method, url, **kwargs):  # AsyncMock awaits the result
         path = url.rsplit("/banks/kyo/", 1)[1]
+        if method == "GET" and path.startswith("documents?"):
+            return self._listing(path.partition("?")[2])
         kind, _, name = path.partition("/")
         if method == "GET" and kind == "operations":
             if name in self.operations:
@@ -551,6 +574,8 @@ class _FakeHindsight:
                     200, {"id": name, "content_hash": self.documents[name]}
                 )
             return _mock_response(404, text="Document not found")
+        if method == "DELETE":
+            return _mock_response(500, text="delete refused")
         if method == "POST" and path == "memories":
             operation_id = kwargs["json"]["operation_id"]
             self.posted.append(operation_id)
@@ -741,6 +766,90 @@ class TestSyncAllVerify:
         assert fake.posted == []
         assert stats["hindsight_success"] == 4
         assert stats["hindsight_stale"] == 0
+        assert fake.listed == 0
+        assert stats["hindsight_orphans"] == 0
+
+
+class TestSyncAllOrphans:
+    """A document no node owns (synced before Kyo sent node ids, or written
+    by another client) can't be reached by a resync, a status tag or a
+    delete, so verify reports it. It is never deleted."""
+
+    async def _sync_all(self, fake):
+        with (
+            patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request,
+            patch.object(
+                BridgeLayer, "sync_concept_to_mnemosyne", AsyncMock(return_value=True)
+            ),
+        ):
+            request.side_effect = fake
+            bridge = BridgeLayer()
+            stats = await bridge.sync_all_concepts(verify=True)
+        return stats, bridge
+
+    @staticmethod
+    def _node(name):
+        from kyo_mcp.bridge import _content_hash
+        from kyo_mcp.database import create_concept, set_sync_hash
+
+        create_concept({"id": name, "type": "concept", "title": name})
+        h = _content_hash(f"{name}: ")
+        set_sync_hash(name, "hindsight", h)
+        return h
+
+    @pytest.mark.asyncio
+    async def test_reports_documents_no_node_owns(self):
+        from kyo_mcp.database import delete_concept, get_pending_deletion
+
+        held = self._node("held")
+        # A node deleted from the catalogue whose memories are still to be
+        # removed (this fake refuses the delete, so it stays pending): its
+        # document is not an orphan, process_pending_deletions owns it.
+        self._node("being-deleted")
+        delete_concept("being-deleted", tombstone=True)
+        fake = _FakeHindsight(
+            documents={
+                "held": held,
+                "being-deleted": "x",
+                "6f1c-orphan": "y",
+                "0a2d-orphan": "z",
+            }
+        )
+        stats, _ = await self._sync_all(fake)
+        assert get_pending_deletion("being-deleted") is not None
+        assert stats["hindsight_orphans"] == 2
+        assert stats["hindsight_orphan_ids"] == ["0a2d-orphan", "6f1c-orphan"]
+        # Reported only: still there.
+        assert {"0a2d-orphan", "6f1c-orphan"} <= set(fake.documents)
+
+    @pytest.mark.asyncio
+    async def test_orphans_are_not_an_error(self):
+        held = self._node("held")
+        fake = _FakeHindsight(documents={"held": held, "stray": "y"})
+        stats, bridge = await self._sync_all(fake)
+        assert stats["hindsight_orphan_ids"] == ["stray"]
+        assert bridge.last_error is None
+
+    @pytest.mark.asyncio
+    async def test_lists_every_page(self):
+        held = self._node("held")
+        documents = {"held": held, **{f"orphan-{i:02}": "h" for i in range(5)}}
+        fake = _FakeHindsight(documents=documents, page_size=2)
+        stats, _ = await self._sync_all(fake)
+        assert fake.listed == 3  # 6 documents, 2 per page
+        assert stats["hindsight_orphan_ids"] == [f"orphan-{i:02}" for i in range(5)]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_listing_is_not_checkable_and_the_sync_goes_on(self):
+        held = self._node("held")
+        fake = _FakeHindsight(documents={"held": held})
+        fake.listing_broken = True
+        stats, bridge = await self._sync_all(fake)
+        assert stats["hindsight_orphans"] is None
+        assert stats["hindsight_orphan_ids"] is None
+        assert stats["hindsight_verified"] == 1
+        assert stats["hindsight_success"] == 1
+        assert bridge.last_error is None
 
 
 class TestHindsightRetainCarriesProvenance:

@@ -149,6 +149,8 @@ STATS = {
     "hindsight_verified": 0,
     "hindsight_stale": 0,
     "hindsight_unverified": 0,
+    "hindsight_orphans": 0,
+    "hindsight_orphan_ids": [],
     "deletions_completed": 0,
     "deletions_failed": 0,
 }
@@ -171,3 +173,34 @@ async def test_cli_sync_all_reports_last_error_and_keeps_exit_zero(capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["last_error"] == "Hindsight API error: 500"
     assert out["hindsight_success"] == 2
+
+
+def _sync(stats):
+    async def sync_all_concepts(self, verify=False):
+        self.last_error = None
+        return stats
+
+    return patch.object(BridgeLayer, "sync_all_concepts", sync_all_concepts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ids, line",
+    [
+        (
+            ["a1", "b2"],
+            "Hindsight documents owned by no node (left in place): 2: a1, b2",
+        ),
+        ([], "Hindsight documents owned by no node: 0"),
+        (None, "Hindsight documents owned by no node: not checkable"),
+    ],
+)
+async def test_sync_all_tool_reports_orphans_on_verify(ids, line):
+    stats = {
+        **STATS,
+        "hindsight_orphans": None if ids is None else len(ids),
+        "hindsight_orphan_ids": ids,
+    }
+    with _sync(stats):
+        assert line in await sync_all_to_memory_systems(verify=True)
+        assert "owned by no node" not in await sync_all_to_memory_systems()

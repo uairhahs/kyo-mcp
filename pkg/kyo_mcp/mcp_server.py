@@ -762,7 +762,8 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
             request per node) and resubmit any that is missing or holds
             another version. Skipping relies on kyo's own record, so a
             document deleted on the Hindsight side is otherwise never
-            noticed.
+            noticed. Also lists the bank and reports documents that no
+            node owns, without deleting them.
     """
     bridge = BridgeLayer()
     stats = await bridge.sync_all_concepts(verify=verify)
@@ -778,6 +779,16 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
             f"missing or another version (resubmitted): {stats['hindsight_stale']}, "
             f"not checkable: {stats['hindsight_unverified']}\n"
         )
+        orphans = stats.get("hindsight_orphan_ids")
+        if orphans is None:
+            output += "  Hindsight documents owned by no node: not checkable\n"
+        elif orphans:
+            output += (
+                f"  Hindsight documents owned by no node (left in place): "
+                f"{len(orphans)}: {', '.join(orphans)}\n"
+            )
+        else:
+            output += "  Hindsight documents owned by no node: 0\n"
     if stats["deletions_completed"] or stats["deletions_failed"]:
         output += (
             "  Memories of removed nodes deleted: "

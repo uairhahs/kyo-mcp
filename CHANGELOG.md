@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `sync_all --verify` (and `sync_all_to_memory_systems(verify=True)`) lists
+  the Hindsight bank and reports documents that no node owns, as
+  `hindsight_orphans` and `hindsight_orphan_ids`. They are left in place:
+  a bank may hold memories Kyo didn't write. Such documents can't be reached
+  by a resync, a status tag or a delete, so a retired fact in one is
+  otherwise recalled indefinitely.
+
 ## 0.3.1 (2026-12-07)
 
 ### Changed
