@@ -45,6 +45,7 @@ from kyo_mcp.okf_schema import (
     OKFConcept,
     ProvenanceSource,
     current_verifications,
+    is_current_status,
     trust_tier,
 )
 from kyo_mcp.ontology import export_to_rdf_turtle
@@ -166,7 +167,7 @@ def _superseded(row: Dict[str, Any], rows_by_path: Dict[str, Any]) -> Dict[str, 
 
 def _is_current(row: Dict[str, Any]) -> bool:
     """Current knowledge (§5.4): not deprecated, and a known status."""
-    return row.get("status", "stable") in ("draft", "stable")
+    return is_current_status(row.get("status"))
 
 
 @kyo_tool(title="Create a node")
@@ -663,13 +664,19 @@ async def check_hindsight_sync_status(node_id: str) -> str:
 
 
 @kyo_tool(title="Recall from Hindsight", read_only=True, open_world=True)
-async def recall_from_hindsight(query: str, top_k: int = 5) -> str:
+async def recall_from_hindsight(
+    query: str, top_k: int = 5, current_only: bool = True
+) -> str:
     """Recall memories from Hindsight using semantic search.
 
-    Search across all synced concepts using natural language.
+    Search across all synced concepts using natural language. By default
+    only current knowledge is recalled: memories of a deprecated node, or
+    one with a status Kyo doesn't know (§5.4), are left out. Pass
+    current_only=False to include them, for example to ask what was
+    believed before a node was superseded.
     """
     bridge = BridgeLayer()
-    results = await bridge.recall_from_hindsight(query, top_k)
+    results = await bridge.recall_from_hindsight(query, top_k, current_only)
     if bridge.last_error:
         raise ToolError(f"Error recalling from Hindsight: {bridge.last_error}")
     if not results:

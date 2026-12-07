@@ -112,7 +112,9 @@ work as reviewed.
 
 When configured, Kyo syncs concepts to Hindsight (semantic recall) and
 Mnemosyne (spaced repetition). `mcp__kyo__recall_from_hindsight(query)`
-searches by meaning when full-text search finds nothing.
+searches by meaning when full-text search finds nothing. It recalls only
+current knowledge; pass `current_only=False` to include deprecated nodes,
+such as when asked what was believed before something changed.
 `mcp__kyo__sync_to_hindsight` and `mcp__kyo__sync_to_mnemosyne` push one
 concept; `mcp__kyo__check_hindsight_sync_status` settles a pending sync.
 

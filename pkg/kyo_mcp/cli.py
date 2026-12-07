@@ -15,7 +15,7 @@ Commands:
     sync_to_mnemosyne <concept_id>
     sync_to_hindsight <concept_id>
     check_hindsight_operation <concept_id>
-    recall_from_hindsight <query> [--limit N]
+    recall_from_hindsight <query> [--limit N] [--include-retired]
     materialize_from_hindsight <query> [--limit N]
     sync_all [--verify]
     trigger_consolidation
@@ -185,7 +185,9 @@ async def cmd_recall_from_hindsight(args: argparse.Namespace) -> Any:
     """Recall from Hindsight."""
     bridge = _bridge()
     results = await bridge.recall_from_hindsight(
-        " ".join(args.query), top_k=args.limit or 10
+        " ".join(args.query),
+        top_k=args.limit or 10,
+        current_only=not args.include_retired,
     )
     if bridge.last_error:
         raise CommandError(bridge.last_error)
@@ -356,6 +358,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("recall_from_hindsight")
     p.add_argument("query", nargs="*", help="Search query (words joined with spaces)")
     p.add_argument("--limit", type=int, default=10)
+    p.add_argument(
+        "--include-retired",
+        action="store_true",
+        help="Also recall memories of deprecated and unknown-status nodes",
+    )
     p.set_defaults(func=cmd_recall_from_hindsight)
 
     p = subparsers.add_parser("materialize_from_hindsight")

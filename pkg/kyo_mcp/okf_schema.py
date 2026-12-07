@@ -25,6 +25,15 @@ from pydantic import BaseModel, ConfigDict, field_validator
 # it is kept as written, and is not current knowledge.
 ConceptStatus = Literal["draft", "stable", "deprecated"]
 STATUSES = ("draft", "stable", "deprecated")
+# Current knowledge (§5.4): not deprecated, and a status Kyo knows.
+CURRENT_STATUSES = ("draft", "stable")
+
+
+def is_current_status(status: Optional[str]) -> bool:
+    """Whether a node with this status is current knowledge (§5.4). An
+    absent status is stable."""
+    return (status or "stable") in CURRENT_STATUSES
+
 
 # Kyo's own frontmatter keys. OKF's concept ID is the file's path in a
 # bundle (§2), so Kyo's opaque node id, its typed links and its ontology

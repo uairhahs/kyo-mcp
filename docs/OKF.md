@@ -82,7 +82,10 @@ node, set `status: deprecated` and `superseded_by` to the node that
 replaces it (`update_kyo_node(node, status="deprecated",
 superseded_by=<id>)`). `search_knowledge(current_only=True)` follows
 `superseded_by` chains to the replacement, and leaves out deprecated nodes
-with no replacement and unknown statuses.
+with no replacement and unknown statuses. The status also travels to
+Hindsight: a node that is not current is retained with a `Status:` line
+and the tag `kyo:not-current`, and `recall_from_hindsight` leaves such
+memories out unless called with `current_only=False`.
 
 **Sources (§5.1).** Kept with their credibility signals. A source whose
 `resource` names a concept in the bundle is a graph edge (below). Nodes
