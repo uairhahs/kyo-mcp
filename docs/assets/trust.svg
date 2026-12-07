@@ -1,63 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
-  <title id="title">Trust tiers count only current reviews</title>
-  <desc id="desc">A timeline of one concept. Created by an agent: Unverified. Reviewed by human:alice: Human-Reviewed. Tags changed: still Human-Reviewed. An agent rewrites the body, moving generated.at past the review: Unverified again, with the review kept as history.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="title desc">
+  <title id="title">A review counts only until the content changes</title>
+  <desc id="desc">A timeline of one concept. Created by an agent: unverified. Reviewed by human:alice: human-reviewed. Tags changed: still human-reviewed. An agent rewrites the body, moving generated.at past the review: unverified again, with the review kept as history.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0f172a"/>
-      <stop offset="1" stop-color="#1e1b4b"/>
-    </linearGradient>
+    <radialGradient id="paper" cx="0.5" cy="0.4" r="0.8">
+      <stop offset="0" stop-color="#f8f3e8"/>
+      <stop offset="1" stop-color="#ece3cf"/>
+    </radialGradient>
     <style>
-      .sans { font-family: Inter, "Segoe UI", Helvetica, Arial, sans-serif; }
-      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+      .serif { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; }
+      .mono { font-family: "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
     </style>
   </defs>
-  <rect width="1280" height="360" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="340" rx="20" fill="url(#paper)"/>
+  <rect x="1" y="1" width="1278" height="338" rx="19" fill="none" stroke="#d8ccb3" stroke-width="2"/>
 
-  <text x="64" y="64" class="sans" font-size="26" font-weight="700" fill="#f8fafc">A review counts only until the content changes</text>
-  <text x="64" y="94" class="sans" font-size="17" fill="#94a3b8">OKF v0.3 §5.3: the trust tier comes from reviews made at or after generated.at.</text>
+  <text x="64" y="66" class="serif" font-size="30" fill="#2e2b27">A review counts only until the content changes</text>
+  <text x="64" y="98" class="serif" font-size="18" font-style="italic" fill="#7a7062">OKF v0.3 §5.3: the trust tier comes from reviews made at or after generated.at</text>
 
-  <!-- tier bands -->
-  <rect x="64" y="176" width="360" height="12" rx="6" fill="#475569"/>
-  <rect x="424" y="176" width="560" height="12" fill="#16a34a"/>
-  <rect x="984" y="176" width="232" height="12" rx="6" fill="#475569"/>
-  <rect x="424" y="176" width="12" height="12" fill="#16a34a"/>
-  <rect x="972" y="176" width="12" height="12" fill="#16a34a"/>
+  <!-- the thread: plain while unverified, gold while a review counts -->
+  <line x1="64" y1="178" x2="1216" y2="178" stroke="#cfc4b0" stroke-width="4" stroke-linecap="round"/>
+  <line x1="430" y1="178" x2="978" y2="178" stroke="#c9a24e" stroke-width="6" stroke-linecap="round"/>
 
-  <!-- tier pills -->
-  <g class="sans" font-size="15" font-weight="700" text-anchor="middle">
-    <rect x="182" y="128" width="124" height="30" rx="15" fill="#1e293b" stroke="#64748b"/>
-    <text x="244" y="148" fill="#cbd5e1">Unverified</text>
-    <rect x="622" y="128" width="164" height="30" rx="15" fill="#14532d" stroke="#22c55e"/>
-    <text x="704" y="148" fill="#dcfce7">Human-Reviewed</text>
-    <rect x="1038" y="128" width="124" height="30" rx="15" fill="#1e293b" stroke="#64748b"/>
-    <text x="1100" y="148" fill="#cbd5e1">Unverified</text>
+  <g class="serif" font-size="17" font-style="italic" text-anchor="middle">
+    <text x="262" y="154" fill="#9a9081">unverified</text>
+    <text x="704" y="154" fill="#8a6d3b">human-reviewed</text>
+    <text x="1100" y="154" fill="#9a9081">unverified</text>
   </g>
 
   <!-- events -->
-  <g stroke="#0f172a" stroke-width="4">
-    <circle cx="124" cy="182" r="13" fill="#818cf8"/>
-    <circle cx="430" cy="182" r="13" fill="#22c55e"/>
-    <circle cx="704" cy="182" r="10" fill="#94a3b8"/>
-    <circle cx="978" cy="182" r="13" fill="#f59e0b"/>
+  <circle cx="124" cy="178" r="9" fill="#f8f3e8" stroke="#2e2b27" stroke-width="2.5"/>
+  <g transform="translate(430,178) rotate(-6)">
+    <rect x="-15" y="-15" width="30" height="30" rx="4" fill="#b8432f"/>
+    <path d="M -7,0 l 4.5,5.5 l 10,-11" stroke="#f8f3e8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <path d="M 424,182 l 5,5 l 9,-10" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="704" cy="178" r="6" fill="#8a6d3b"/>
+  <circle cx="978" cy="178" r="9" fill="#2e2b27"/>
 
-  <g class="sans" font-size="17" font-weight="600" fill="#f1f5f9">
-    <text x="124" y="232" text-anchor="middle">An agent creates it</text>
-    <text x="430" y="232" text-anchor="middle">alice reviews it</text>
-    <text x="704" y="232" text-anchor="middle">Its tags change</text>
-    <text x="978" y="232" text-anchor="middle">An agent rewrites the body</text>
+  <g class="serif" font-size="19" fill="#2e2b27" text-anchor="middle">
+    <text x="124" y="226">an agent creates it</text>
+    <text x="430" y="226">alice reviews it</text>
+    <text x="704" y="226">its tags change</text>
+    <text x="978" y="226">an agent rewrites the body</text>
   </g>
-  <g class="mono" font-size="13" fill="#a5b4fc">
-    <text x="124" y="258" text-anchor="middle">generated.at: 10:12</text>
-    <text x="430" y="258" text-anchor="middle">verified: human:alice 15:40</text>
-    <text x="704" y="258" text-anchor="middle">generated.at unchanged</text>
-    <text x="978" y="258" text-anchor="middle">generated.at: 18:05</text>
+  <g class="mono" font-size="13" fill="#8a6d3b" text-anchor="middle">
+    <text x="124" y="252">generated.at 10:12</text>
+    <text x="430" y="252">human:alice 15:40</text>
+    <text x="704" y="252">generated.at unchanged</text>
+    <text x="978" y="252">generated.at 18:05</text>
   </g>
-  <g class="sans" font-size="14" fill="#94a3b8">
-    <text x="704" y="290" text-anchor="middle">tags, status and dates aren't content:</text>
-    <text x="704" y="310" text-anchor="middle">the review still counts</text>
-    <text x="978" y="290" text-anchor="middle">alice never read the new text: her</text>
-    <text x="978" y="310" text-anchor="middle">review is kept, as history</text>
+  <g class="serif" font-size="15" font-style="italic" fill="#7a7062" text-anchor="middle">
+    <text x="704" y="284">tags, status and dates aren't content,</text>
+    <text x="704" y="304">so the review still counts</text>
+    <text x="978" y="284">alice never read the new text;</text>
+    <text x="978" y="304">her review is kept, as history</text>
   </g>
 </svg>

@@ -6,13 +6,13 @@
 </p>
 
 <p align="center">
-  <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-6366f1?style=flat-square"></a>
-  <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-818cf8?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-f59e0b?style=flat-square"></a>
-  <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-3776ab?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
-  <a href="https://docs.astral.sh/uv/"><img alt="uv" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json&amp;style=flat-square"></a>
-  <a href="#license"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square"></a>
-  <a href="https://github.com/uairhahs/kyo-mcp/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/uairhahs/kyo-mcp?style=flat-square&amp;color=64748b"></a>
+  <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
+  <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-c9a24e?style=flat-square"></a>
+  <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
+  <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
+  <a href="#license"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8a6d3b?style=flat-square"></a>
+  <a href="https://github.com/uairhahs/kyo-mcp/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/uairhahs/kyo-mcp?style=flat-square&amp;color=9a9081"></a>
 </p>
 
 <p align="center">
@@ -56,7 +56,7 @@ repetition.
   deletion, and an HTTP server won't bind off loopback without your say-so.
 
 <p align="center">
-  <img src="docs/assets/trust.svg" alt="A timeline: a concept is Unverified when an agent creates it, Human-Reviewed once alice reviews it, still Human-Reviewed after its tags change, and Unverified again after an agent rewrites its body, with alice's review kept as history" width="100%">
+  <img src="docs/assets/trust.svg" alt="A timeline: a concept is unverified when an agent creates it, human-reviewed once alice reviews it, still human-reviewed after its tags change, and unverified again after an agent rewrites its body, with alice's review kept as history" width="100%">
 </p>
 
 ## Quick start
@@ -379,7 +379,8 @@ docs/
   SPEC.md           OKF v0.3, vendored
   OKF.md            how Kyo implements it
   THIRD_PARTY.md    sources and licenses of vendored files
-  assets/           the emblem, README graphics (SVG), make_emblem.py
+  assets/           the emblem and README graphics (SVG), with the scripts
+                    that build them: make_emblem.py, build_banner.py
 ```
 
 ## Credits

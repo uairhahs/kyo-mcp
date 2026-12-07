@@ -1,5 +1,5 @@
-"""Generate Kyo's emblem (docs/assets/kyo.svg): a golden brush ensō around a
-golden 経, on a disc of ink, after the Isshin emblem.
+"""Generate Kyo's emblem (docs/assets/kyo.svg): a gold brush ensō around 経
+in ink, on a paper disc, after the Isshin emblem.
 
     make_emblem.py YujiBoku-Regular.ttf kyo.svg
 
@@ -7,8 +7,8 @@ The font is Yuji Boku (SIL Open Font License 1.1), from
 https://github.com/google/fonts/tree/main/ofl/yujiboku. Only the outline of
 one glyph ends up in the SVG, so the emblem needs no font to display. The
 ensō is drawn here: a brush stroke that starts heavy, thins, and frays into
-dry-brush bristles. Needs fontTools. After changing the emblem, paste its
-<defs> and drawing into the <svg> nested in banner.svg.
+dry-brush bristles. Needs fontTools. After changing the emblem, run
+build_banner.py to copy it into banner.svg.
 """
 
 import math
@@ -68,7 +68,7 @@ R = 192.0
 def body_width(t: float) -> float:
     # A pressed start, a full belly, then lifting off.
     press = 0.9 + 0.1 * (1 - math.exp(-t * 20))
-    return 58 * press * (1 - 0.5 * t) * (1 + 0.06 * math.sin(t * 9))
+    return 50 * press * (1 - 0.5 * t) * (1 + 0.06 * math.sin(t * 9))
 
 
 def body_radius(t: float) -> float:
@@ -101,12 +101,12 @@ blob = f"M{bx - br:.1f},{by:.1f} a{br:.1f},{br:.1f} 0 1,0 {2 * br:.1f},0 a{br:.1
 # at different places.
 strands = []
 band = body_width(fade_from)
-count = 15
+count = 8
 for k in range(count):
     offset = (k / (count - 1) - 0.5) * band * 0.92
     t0 = fade_from + random.uniform(-0.02, 0.06)
     t1 = body_end + random.uniform(0.04, 0.22)
-    w0 = random.uniform(1.4, 4.2)
+    w0 = random.uniform(1.2, 3.0)
 
     def radius_of(t, offset=offset, t0=t0, t1=t1):
         tt = t0 + (t1 - t0) * t
@@ -119,42 +119,25 @@ for k in range(count):
         ribbon(START + SPAN * t0, START + SPAN * t1, radius_of, width_of, 160)
     )
 
-glyph = glyph_path("経", 226, cy_shift=2)
+glyph = glyph_path("経", 150, cy_shift=0)
 
 svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <title>Kyo</title>
-  <!-- Kyo (経): a golden brush ensō around 経, on a disc of ink. The glyph is
+  <!-- Kyo (経): a gold brush ensō around 経 in ink, on paper. The glyph is
        from Yuji Boku (SIL Open Font License 1.1), converted to outlines. -->
   <defs>
     <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="90" y1="430" x2="430" y2="80">
-      <stop offset="0" stop-color="#8a5a12"/>
-      <stop offset="0.35" stop-color="#c98a1c"/>
-      <stop offset="0.65" stop-color="#f2c14e"/>
-      <stop offset="0.85" stop-color="#ffe7a3"/>
-      <stop offset="1" stop-color="#f6cf6a"/>
+      <stop offset="0" stop-color="#a87a2a"/>
+      <stop offset="1" stop-color="#d8b56a"/>
     </linearGradient>
-    <linearGradient id="gold-glyph" gradientUnits="userSpaceOnUse" x1="150" y1="390" x2="370" y2="120">
-      <stop offset="0" stop-color="#b07a1a"/>
-      <stop offset="0.5" stop-color="#f2c14e"/>
-      <stop offset="1" stop-color="#fff0c2"/>
-    </linearGradient>
-    <radialGradient id="disc" cx="0.4" cy="0.35" r="0.75">
-      <stop offset="0" stop-color="#1f2033"/>
-      <stop offset="0.7" stop-color="#11111b"/>
-      <stop offset="1" stop-color="#0b0b10"/>
-    </radialGradient>
-    <filter id="lift" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000000" flood-opacity="0.55"/>
-    </filter>
     <filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
       <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="7"/>
       <feDisplacementMap in="SourceGraphic" scale="2.5"/>
     </filter>
   </defs>
 
-  <!-- disc: the ensō's opposite tone, for contrast on any background -->
-  <circle cx="256" cy="256" r="238" fill="url(#disc)"/>
-  <circle cx="256" cy="256" r="236" fill="none" stroke="#f2c14e" stroke-opacity="0.18" stroke-width="2"/>
+  <!-- disc: paper, so the mark reads on any background -->
+  <circle cx="256" cy="256" r="238" fill="#f5efe2"/>
 
   <!-- ensō -->
   <g fill="url(#gold)" filter="url(#rough)">
@@ -163,8 +146,8 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="5
 {chr(10).join(f'    <path d="{s}"/>' for s in strands)}
   </g>
 
-  <!-- 経 (kyō): a thread through the loom; scripture; to pass through -->
-  <path fill="url(#gold-glyph)" filter="url(#lift)" d="{glyph}"/>
+  <!-- 経 (kyō): the warp thread; a sutra; to pass through -->
+  <path fill="#2e2b27" d="{glyph}"/>
 </svg>
 """
 open(OUT, "w").write(svg)
