@@ -32,13 +32,14 @@ lint:
     - trufflehog@3.97.5
     - yamllint@1.38.0
   ignore:
-    # Vendored verbatim from GoogleCloudPlatform/knowledge-catalog (see
-    # docs/THIRD_PARTY.md); reformatting would make them drift from the
-    # pinned upstream copies.
+    # Vendored verbatim from open-knowledge-format/open-knowledge-format
+    # (see docs/THIRD_PARTY.md); reformatting would make them drift from
+    # the pinned upstream copies.
     - linters: [ALL]
       paths:
         - docs/SPEC.md
-        - docs/LICENSE.knowledge-catalog
+        - docs/LICENSE.open-knowledge-format
+        - pkg/kyo_mcp/vendor/okf_validate.py
         - pkg/tests/fixtures/okf/**
 actions:
   disabled:

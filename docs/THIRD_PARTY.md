@@ -1,16 +1,28 @@
 # Third-party material
 
 Files copied unmodified from
-[GoogleCloudPlatform/knowledge-catalog](https://github.com/GoogleCloudPlatform/knowledge-catalog),
-licensed under the Apache License 2.0 (copy: [LICENSE.knowledge-catalog](LICENSE.knowledge-catalog)).
+[open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format)
+at commit `527e81aff55992be21507e97004286789126f88c` (2026-11-18), licensed
+under the Apache License 2.0 (copy:
+[LICENSE.open-knowledge-format](LICENSE.open-knowledge-format)).
 
-| Path in this repo                     | Upstream path                                 | Upstream commit                            |
-| ------------------------------------- | --------------------------------------------- | ------------------------------------------ |
-| `docs/SPEC.md`                        | `okf/SPEC.md` (OKF v0.2 specification)        | `62432a095456147ee71e70ac6e4dc0d2dea3ac30` |
-| `pkg/tests/fixtures/okf/acme_retail/` | `okf/bundles/acme_retail/` (`.md` files only) | `4808f91817fc384934c657db1c9ba1e84d8e726e` |
-| `pkg/tests/fixtures/okf/ga4/`         | `okf/bundles/ga4/` (`.md` files only)         | `4808f91817fc384934c657db1c9ba1e84d8e726e` |
+| Path in this repo                     | Upstream path                               |
+| ------------------------------------- | ------------------------------------------- |
+| `docs/SPEC.md`                        | `SPEC.md` (the OKF v0.3 specification)      |
+| `pkg/kyo_mcp/vendor/okf_validate.py`  | `skills/okf-generate/scripts/validate.py`   |
+| `pkg/tests/fixtures/okf/acme_retail/` | `bundles/acme_retail/` (without `viz.html`) |
+| `pkg/tests/fixtures/okf/ga4/`         | `bundles/ga4/` (without `viz.html`)         |
+
+The validator is the specification's own conformance checker. Kyo's
+`validate_okf_bundle` tool and `kyo-cli validate_bundle` call it, so a
+bundle Kyo calls conformant is one the specification's tooling does too.
 
 The sample bundles are used as interoperability fixtures: Kyo's tests
 import them, export them again, and check the result against the
-originals. They are excluded from linting so they stay byte-identical to
-upstream.
+originals, byte for byte. Every file listed here is excluded from linting
+so it stays identical to upstream.
+
+Kyo 0.2 vendored OKF v0.2 from
+[GoogleCloudPlatform/knowledge-catalog](https://github.com/GoogleCloudPlatform/knowledge-catalog)
+(`okf/SPEC.md` at `62432a0`), under the same license. OKF has since moved
+to its own repository, where v0.3 was published.
