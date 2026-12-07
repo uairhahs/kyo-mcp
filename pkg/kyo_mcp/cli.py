@@ -208,7 +208,7 @@ async def cmd_trigger_reflection(args: argparse.Namespace) -> Any:
 
 def cmd_refresh(args: argparse.Namespace) -> Any:
     """Re-read the bundle and report what changed."""
-    return store.refresh()
+    return store.refresh(allow_mass_removal=args.allow_mass_removal)
 
 
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
@@ -309,9 +309,16 @@ def build_parser() -> argparse.ArgumentParser:
         func=cmd_trigger_consolidation
     )
 
-    subparsers.add_parser(
+    p = subparsers.add_parser(
         "refresh", help="Re-read the bundle (the store) and report changes"
-    ).set_defaults(func=cmd_refresh)
+    )
+    p.add_argument(
+        "--allow-mass-removal",
+        action="store_true",
+        help="Remove the nodes of files deleted on purpose even when that is "
+        "most of the catalogue (refused otherwise, as an unmounted bundle)",
+    )
+    p.set_defaults(func=cmd_refresh)
 
     p = subparsers.add_parser("export_bundle", help="Export as an OKF v0.2 bundle")
     p.add_argument("out_dir")

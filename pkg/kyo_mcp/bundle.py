@@ -200,7 +200,15 @@ def import_bundle(bundle_dir: str, db_path: Optional[Path] = None) -> Dict[str, 
     if not root.is_dir():
         raise BundleError(f"{root} is not a directory")
     target_root = store.bundle_dir(db_path)
+    # Held throughout, so another process can't write between the checks
+    # below and the copy.
+    with store.locked(db_path):
+        return _import_files(root, target_root, db_path)
 
+
+def _import_files(
+    root: Path, target_root: Path, db_path: Optional[Path]
+) -> Dict[str, Any]:
     store.refresh(db_path)
     by_path = {
         r["bundle_path"]: r

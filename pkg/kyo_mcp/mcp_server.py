@@ -623,13 +623,25 @@ async def import_okf_bundle(bundle_dir: str) -> str:
     return output
 
 
-@kyo_tool
-async def refresh_okf_bundle() -> str:
+# Registered directly, not with kyo_tool: a refresh first would leave this
+# reporting a second, no-op pass, and would refuse a mass removal before
+# allow_mass_removal could confirm it.
+@mcp.tool()
+async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
     """Re-read the catalogue's bundle (its OKF concept files) and report
     what changed: files edited, added, or removed outside Kyo, files that
     don't parse (their last indexed version is kept), and id conflicts.
-    Every tool already does this first; use this one to see the report."""
-    report = store.refresh()
+    Every tool already does this first; use this one to see the report.
+
+    If most of the catalogue's files are gone at once (an unmounted or
+    half-synced bundle looks like that), every tool refuses to refresh and
+    nothing is removed. Only once you've confirmed the files were deleted
+    on purpose, pass allow_mass_removal=True to remove their nodes (their
+    synced memories are then deleted on the next sync)."""
+    try:
+        report = store.refresh(allow_mass_removal=allow_mass_removal)
+    except store.MassRemovalError as e:
+        raise ToolError(str(e)) from e
     output = (
         f"Bundle: {report['bundle']}\n"
         f"  Re-indexed: {report['indexed']}, removed: {report['removed']}, "

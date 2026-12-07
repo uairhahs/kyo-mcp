@@ -137,7 +137,11 @@ conformant bundle. This is tested against Google's own sample bundles
   tool. Every MCP tool and CLI command first re-reads changed files
   (`refresh_okf_bundle` / `kyo-cli refresh` shows the report). A file that
   doesn't parse keeps its last indexed version until it's fixed. Deleting a
-  file deletes the node. Its synced Hindsight and Mnemosyne memories are removed on
+  file deletes the node, but if two or more files are gone and they're more
+  than half the catalogue (an unmounted or half-synced bundle looks like
+  that), every tool refuses and nothing is removed until you confirm with
+  `refresh_okf_bundle(allow_mass_removal=True)` /
+  `kyo-cli refresh --allow-mass-removal`. Its synced Hindsight and Mnemosyne memories are removed on
   the next `sync_all_to_memory_systems`, or straight away with
   `delete_kyo_node` on its id. A new file needs no id: one is derived from its
   path, so every device indexing the same bundle agrees on it. Kyo writes
@@ -193,7 +197,10 @@ Limits:
 | `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a Hindsight reflect (default: `1200`); keep it above the server's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
 
 Every server process and the CLI can share one database; nothing is cached
-in memory, so writes from one are visible to the others immediately. The
+in memory, so writes from one are visible to the others immediately. Writes
+take an exclusive lock on a `<database>.lock` file beside the database, so
+they run one at a time across processes (POSIX only; on Windows the lock is
+per process). The
 schema is migrated automatically on first open.
 
 ## Dependencies
