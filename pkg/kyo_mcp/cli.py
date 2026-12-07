@@ -25,6 +25,7 @@ Commands:
     export_bundle <out_dir> [--overwrite]
     import_bundle <bundle_dir>
     validate_bundle <bundle_dir> [--strict]
+    upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
 and exit with status 1.
@@ -253,6 +254,21 @@ def cmd_lint(args: argparse.Namespace) -> Any:
     return report
 
 
+def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
+    """Upgrade a bundle (default: the catalogue's own) from OKF v0.2 to
+    v0.3. A dry run unless --write."""
+    from kyo_mcp.upgrade import upgrade_bundle
+
+    kwargs = {"write": args.write, "title": args.title, "description": args.description}
+    if args.bundle_dir:
+        return upgrade_bundle(args.bundle_dir, **kwargs)
+    with store.locked():
+        report = upgrade_bundle(str(store.bundle_dir()), **kwargs)
+        if args.write:
+            store.refresh()
+        return report
+
+
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
     """Export the catalogue as an OKF v0.3 bundle."""
     from kyo_mcp.bundle import export_bundle
@@ -403,6 +419,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="exit 1 on any finding")
     p.set_defaults(func=cmd_lint)
 
+    p = subparsers.add_parser(
+        "upgrade_bundle",
+        help="Upgrade a bundle from OKF v0.2 to v0.3 (a dry run unless --write)",
+    )
+    p.add_argument(
+        "bundle_dir", nargs="?", default=None, help="Default: the catalogue's bundle"
+    )
+    p.add_argument("--write", action="store_true", help="Change the files")
+    p.add_argument("--title", default=None, help="Bundle title, if it has none")
+    p.add_argument(
+        "--description", default=None, help="Bundle description, if it has none"
+    )
+    p.set_defaults(func=cmd_upgrade_bundle)
+
     p = subparsers.add_parser("trigger_reflection")
     p.add_argument(
         "query", nargs="*", help="Reflection query (words joined with spaces)"
@@ -418,8 +448,9 @@ async def run(argv: list[str] | None = None) -> int:
         # The bundle is the source of truth: see edits made to it directly.
         # Not for `refresh`, which refreshes and reports itself (a refresh
         # first would leave it reporting a second, no-op pass), nor for
-        # `validate_bundle`, which reads a directory, not the catalogue.
-        if args.func not in (cmd_refresh, cmd_validate_bundle):
+        # `validate_bundle` and `upgrade_bundle`, which read a directory
+        # (upgrading the catalogue's own refreshes once it has written).
+        if args.func not in (cmd_refresh, cmd_validate_bundle, cmd_upgrade_bundle):
             store.refresh()
         result = args.func(args)
         if inspect.isawaitable(result):
