@@ -45,6 +45,7 @@ from kyo_mcp.database import (
 )
 from kyo_mcp.okf_schema import (
     OKFConcept,
+    is_current_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,10 +69,36 @@ def hindsight_content(concept: OKFConcept, body: Optional[str]) -> str:
     content = f"{concept.title}: {concept.description or ''}"
     if concept.tags:
         content += f"\nTags: {', '.join(concept.tags)}"
+    # A status other than stable is part of the text, so changing it
+    # changes the content hash and the document is retained again with the
+    # tags hindsight_tags gives it. Stable is the default and adds nothing,
+    # which keeps the hash of every stable node as it was.
+    if (concept.status or "stable") != "stable":
+        content += f"\nStatus: {concept.status}"
+        if concept.superseded_by:
+            content += f"\nSuperseded by: {concept.superseded_by}"
     text = strip_links_block(body or "").strip()
     if text and text != concept.default_body().strip():
         content += f"\n\n{text}"
     return content
+
+
+# The tag on the Hindsight document of a node that is not current knowledge
+# (deprecated, or a status Kyo doesn't know; §5.4). Recall leaves memories
+# carrying it out unless asked for them, the way search_knowledge's
+# current_only does locally. Kyo's own tags start with "kyo:", which
+# materialize_from_hindsight does not copy onto a node.
+NOT_CURRENT_TAG = "kyo:not-current"
+KYO_TAG_PREFIX = "kyo:"
+
+
+def hindsight_tags(concept: OKFConcept) -> List[str]:
+    """The tags a concept's Hindsight document carries: its own, plus
+    NOT_CURRENT_TAG when it is not current knowledge."""
+    tags = list(concept.tags or [])
+    if not is_current_status(concept.status):
+        tags.append(NOT_CURRENT_TAG)
+    return tags
 
 
 # Every call into Hindsight sets this timeout: without one, a slow or
@@ -469,7 +496,7 @@ class BridgeLayer:
                     "items": [
                         {
                             "content": content,
-                            "tags": concept.tags or [],
+                            "tags": hindsight_tags(concept),
                             "importance": 5,
                             # Provenance back to the source kyo node.
                             # Without this, a recalled memory is just text
@@ -661,20 +688,30 @@ class BridgeLayer:
             return {"state": "error", "error": str(e)}
 
     async def recall_from_hindsight(
-        self, query: str, top_k: int = 5
+        self, query: str, top_k: int = 5, current_only: bool = True
     ) -> List[Dict[str, Any]]:
         """Recall memories from Hindsight using semantic search.
 
         Args:
             query: Search query
             top_k: Number of results to return
+            current_only: leave out memories of nodes that are not current
+                knowledge (tagged NOT_CURRENT_TAG). Untagged memories, such
+                as those of nodes synced before the tag existed, are kept.
 
         Returns:
             List of matching memories
         """
+        request: Dict[str, Any] = {"query": query, "top_k": top_k}
+        if current_only:
+            # any_strict matches only memories carrying the tag, so the
+            # negation keeps untagged ones.
+            request["tag_groups"] = [
+                {"not": {"tags": [NOT_CURRENT_TAG], "match": "any_strict"}}
+            ]
         try:
             response = await self._hindsight_request(
-                "POST", "memories/recall", json={"query": query, "top_k": top_k}
+                "POST", "memories/recall", json=request
             )
 
             if response.status_code == 200:
@@ -760,7 +797,14 @@ class BridgeLayer:
                 "type": "concept",
                 "title": title,
                 "description": text,
-                "tags": [*(result.get("tags") or []), "source:hindsight-recall"],
+                "tags": [
+                    *(
+                        t
+                        for t in result.get("tags") or []
+                        if not str(t).startswith(KYO_TAG_PREFIX)
+                    ),
+                    "source:hindsight-recall",
+                ],
                 "status": "stable",
                 "generated": {"by": GENERATOR, "at": now_iso()},
                 # §5.1: a source is a resource a consumer can follow or a

@@ -1,3 +1,6 @@
 # Prettier friendly markdownlint config (all formatting rules disabled)
 extends: markdownlint/style/prettier
 no-emphasis-as-heading: false
+# The changelog repeats "### Added", "### Changed" under each release.
+no-duplicate-heading:
+  siblings_only: true

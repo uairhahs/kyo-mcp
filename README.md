@@ -224,7 +224,7 @@ not as successful results containing error text.
 | ----------------------------- | ----------------------------------------------------------------------------- |
 | `sync_to_hindsight`           | Queue a node (summary, tags and body) for Hindsight fact extraction           |
 | `check_hindsight_sync_status` | Whether a queued extraction has finished                                      |
-| `recall_from_hindsight`       | Semantic search across synced nodes                                           |
+| `recall_from_hindsight`       | Semantic search across synced nodes, current knowledge only unless asked      |
 | `materialize_from_hindsight`  | Turn recalled memories back into nodes                                        |
 | `trigger_reflection`          | Ask Hindsight to reflect on a question                                        |
 | `trigger_consolidation`       | Run Hindsight's consolidation                                                 |
@@ -252,7 +252,8 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
-recall_from_hindsight | materialize_from_hindsight <query> [--limit N]
+recall_from_hindsight <query> [--limit N] [--include-retired]
+materialize_from_hindsight <query> [--limit N]
 trigger_reflection [query] [--concept-id ID]
 trigger_consolidation
 ```

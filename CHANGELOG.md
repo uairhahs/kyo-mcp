@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Recall leaves out knowledge that is no longer current** (§5.4).
+  `recall_from_hindsight` now returns only memories of current nodes, as
+  `search_knowledge(current_only=True)` does locally. Pass
+  `current_only=False` (`kyo-cli recall_from_hindsight --include-retired`)
+  to include deprecated and unknown-status nodes, for example to ask what
+  was believed before a node was superseded.
+- A node whose status is not `stable` is retained in Hindsight with a
+  `Status:` line (and `Superseded by:`), and a deprecated or unknown-status
+  node's document is tagged `kyo:not-current`. So deprecating a node now
+  resubmits it to Hindsight once. Stable nodes keep their content and are
+  not resubmitted.
+- `materialize_from_hindsight` doesn't copy Kyo's own `kyo:` tags onto the
+  nodes it creates.
+
 ## 0.3.0 (2026-12-07)
 
 Kyo now follows [OKF v0.3](docs/SPEC.md), published in its own repository,
