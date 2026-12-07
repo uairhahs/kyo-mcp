@@ -54,6 +54,7 @@ from mcp.server.elicitation import (
 from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 mcp = MCPServer(
@@ -64,16 +65,41 @@ mcp = MCPServer(
 )
 
 
-def kyo_tool(fn):
+def _annotations(
+    title: str,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = False,
+) -> ToolAnnotations:
+    """MCP tool hints, so a client can tell a lookup from a change without
+    going by the tool's name. open_world marks tools that reach Hindsight
+    or Mnemosyne rather than only the local catalogue."""
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=read_only,
+        destructive_hint=destructive and not read_only,
+        idempotent_hint=idempotent or read_only,
+        open_world_hint=open_world,
+    )
+
+
+def kyo_tool(title: str, **hints: bool):
     """Register an MCP tool that first refreshes the index from the bundle,
-    so every tool sees the files as they are now."""
+    so every tool sees the files as they are now. `title` and the hints
+    become the tool's annotations (see _annotations)."""
 
-    @functools.wraps(fn)
-    async def refreshed(*args, **kwargs):
-        await _blocking(store.refresh)
-        return await fn(*args, **kwargs)
+    def register(fn):
+        @functools.wraps(fn)
+        async def refreshed(*args, **kwargs):
+            await _blocking(store.refresh)
+            return await fn(*args, **kwargs)
 
-    return mcp.tool()(refreshed)
+        return mcp.tool(title=title, annotations=_annotations(title, **hints))(
+            refreshed
+        )
+
+    return register
 
 
 async def _blocking(fn, *args, **kwargs):
@@ -141,7 +167,7 @@ def _is_current(row: Dict[str, Any]) -> bool:
     return row.get("status", "stable") in ("draft", "stable")
 
 
-@kyo_tool
+@kyo_tool(title="Create a node")
 async def create_kyo_node(
     title: str,
     description: str,
@@ -196,7 +222,7 @@ async def create_kyo_node(
     )
 
 
-@kyo_tool
+@kyo_tool(title="Read a node", read_only=True)
 async def get_kyo_node(
     node_id: str, format: Literal["markdown", "turtle"] = "markdown"
 ) -> str:
@@ -228,7 +254,7 @@ async def get_kyo_node(
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Update a node", destructive=True, idempotent=True)
 async def update_kyo_node(
     node_id: str,
     title: Optional[str] = None,
@@ -282,7 +308,7 @@ async def update_kyo_node(
     return f"Node {node_id} updated ({updated['title']})"
 
 
-@kyo_tool
+@kyo_tool(title="Delete a node", destructive=True, idempotent=True, open_world=True)
 async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     """Delete a node and every link to or from it, along with what it
     synced to Hindsight and Mnemosyne.
@@ -321,7 +347,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     return f"Node {node_id} deleted ({remote})"
 
 
-@kyo_tool
+@kyo_tool(title="Link two nodes", idempotent=True)
 async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> str:
     """Connect two knowledge nodes (create a directed edge), e.g. with
     relation_type 'references' or 'derives_from'."""
@@ -333,7 +359,7 @@ async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> 
     return f"Linked {source_id} -> {target_id} ({relation_type})"
 
 
-@kyo_tool
+@kyo_tool(title="Unlink two nodes", destructive=True, idempotent=True)
 async def unlink_kyo_nodes(
     source_id: str, target_id: str, relation_type: Optional[str] = None
 ) -> str:
@@ -356,7 +382,7 @@ async def unlink_kyo_nodes(
     return f"Removed {removed} link(s) {source_id} -> {target_id}{note}"
 
 
-@kyo_tool
+@kyo_tool(title="List a node's links", read_only=True)
 async def get_node_links(
     node_id: str, direction: Literal["in", "out", "both"] = "both"
 ) -> str:
@@ -378,7 +404,7 @@ async def get_node_links(
     return f"Links for {node_id} ({len(lines)}):\n" + "\n".join(lines)
 
 
-@kyo_tool
+@kyo_tool(title="Find a path between nodes", read_only=True)
 async def find_path(source_id: str, target_id: str, directed: bool = True) -> str:
     """Find the shortest chain of links between two nodes. With
     directed=False, links may be followed in either direction."""
@@ -403,7 +429,7 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
     return "\n".join(steps)
 
 
-@kyo_tool
+@kyo_tool(title="Search the catalogue", read_only=True)
 async def search_knowledge(
     search_term: str = "",
     concept_type: str = "all",
@@ -498,7 +524,7 @@ ReviewAnswer = Optional[
 ]
 
 
-@kyo_tool
+@kyo_tool(title="Record a human review")
 async def verify_kyo_node(
     node_id: str, answer: Annotated[ReviewAnswer, Resolve(_confirm_review)]
 ) -> str:
@@ -533,7 +559,7 @@ async def verify_kyo_node(
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
 
-@kyo_tool
+@kyo_tool(title="Trust and freshness of a node", read_only=True)
 async def get_node_trust_status(node_id: str) -> str:
     """Retrieve the full trust and provenance metadata for a node."""
     r = _require_node(node_id)
@@ -570,7 +596,7 @@ Sources: {len(r.get("sources", []))} attached.
     """.strip()
 
 
-@kyo_tool
+@kyo_tool(title="Sync a node to Mnemosyne", idempotent=True, open_world=True)
 async def sync_to_mnemosyne(node_id: str) -> str:
     """Sync a knowledge node to Mnemosyne for spaced repetition.
 
@@ -583,7 +609,7 @@ async def sync_to_mnemosyne(node_id: str) -> str:
     return f"Synced {node_id} ({concept.title}) to Mnemosyne for spaced repetition"
 
 
-@kyo_tool
+@kyo_tool(title="Sync a node to Hindsight", idempotent=True, open_world=True)
 async def sync_to_hindsight(node_id: str) -> str:
     """Queue a knowledge node for Hindsight fact extraction: its title,
     description, tags and markdown body.
@@ -604,7 +630,7 @@ async def sync_to_hindsight(node_id: str) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight sync status", read_only=True, open_world=True)
 async def check_hindsight_sync_status(node_id: str) -> str:
     """Check the status of a node's Hindsight fact-extraction sync.
 
@@ -634,7 +660,7 @@ async def check_hindsight_sync_status(node_id: str) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Recall from Hindsight", read_only=True, open_world=True)
 async def recall_from_hindsight(query: str, top_k: int = 5) -> str:
     """Recall memories from Hindsight using semantic search.
 
@@ -654,7 +680,7 @@ async def recall_from_hindsight(query: str, top_k: int = 5) -> str:
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Materialize Hindsight memories", idempotent=True, open_world=True)
 async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     """Pull memories back from Hindsight into kyo's local catalogue.
 
@@ -679,7 +705,7 @@ async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     )
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight reflection", open_world=True)
 async def trigger_reflection(query: str) -> str:
     """Trigger reflection in Hindsight to generate insights.
 
@@ -703,7 +729,7 @@ async def trigger_reflection(query: str) -> str:
     return f"Reflection on: '{query}'\n---\n{result}"
 
 
-@kyo_tool
+@kyo_tool(title="Hindsight consolidation", open_world=True)
 async def trigger_consolidation() -> str:
     """Trigger consolidation in Hindsight.
 
@@ -715,7 +741,7 @@ async def trigger_consolidation() -> str:
     return "Consolidation triggered successfully"
 
 
-@kyo_tool
+@kyo_tool(title="Sync everything", destructive=True, idempotent=True, open_world=True)
 async def sync_all_to_memory_systems(verify: bool = False) -> str:
     """Sync all knowledge nodes to Mnemosyne and Hindsight.
 
@@ -767,7 +793,7 @@ def _format_problems(problems: List[Dict[str, Any]], limit: int = 20) -> str:
     return "\n".join(lines)
 
 
-@kyo_tool
+@kyo_tool(title="Export an OKF bundle", destructive=True, idempotent=True)
 async def export_okf_bundle(out_dir: str, overwrite: bool = False) -> str:
     """Write a standalone copy of the catalogue as an OKF v0.3 bundle: the
     store's concept files and assets, copied byte for byte, plus an
@@ -795,7 +821,7 @@ async def export_okf_bundle(out_dir: str, overwrite: bool = False) -> str:
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Import an OKF bundle", destructive=True, idempotent=True)
 async def import_okf_bundle(bundle_dir: str) -> str:
     """Copy an OKF bundle's concept files and assets into the catalogue's
     store, byte for byte and at the same paths, then index them. A file whose id (its
@@ -833,7 +859,12 @@ async def import_okf_bundle(bundle_dir: str) -> str:
 # Registered directly, not with kyo_tool: a refresh first would leave this
 # reporting a second, no-op pass, and would refuse a mass removal before
 # allow_mass_removal could confirm it.
-@mcp.tool()
+@mcp.tool(
+    title="Refresh from the bundle",
+    annotations=_annotations(
+        "Refresh from the bundle", destructive=True, idempotent=True
+    ),
+)
 async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
     """Re-read the catalogue's bundle (its OKF concept files) and report
     what changed: files edited, added, or removed outside Kyo, files that
@@ -879,7 +910,7 @@ async def refresh_okf_bundle(allow_mass_removal: bool = False) -> str:
     return output
 
 
-@kyo_tool
+@kyo_tool(title="Validate an OKF bundle", read_only=True)
 async def validate_okf_bundle(bundle_dir: str) -> str:
     """Check a directory against OKF v0.3 with the specification's own
     validator. Errors break conformance (§11.1: frontmatter that isn't a
