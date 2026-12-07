@@ -17,9 +17,13 @@ Commands:
     check_hindsight_operation <concept_id>
     recall_from_hindsight <query> [--limit N]
     materialize_from_hindsight <query> [--limit N]
-    sync_all
+    sync_all [--verify]
     trigger_consolidation
     trigger_reflection [query] [--concept-id ID]
+    refresh [--allow-mass-removal]
+    export_bundle <out_dir> [--overwrite]
+    import_bundle <bundle_dir>
+    validate_bundle <bundle_dir> [--strict]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
 and exit with status 1.
@@ -35,7 +39,7 @@ from typing import Any
 from kyo_mcp import store
 from kyo_mcp.common import GENERATOR, new_node_id, now_iso
 from kyo_mcp.database import get_concept_by_id, query_catalog
-from kyo_mcp.okf_schema import OKFConcept
+from kyo_mcp.okf_schema import OKFConcept, trust_tier
 
 
 def _bridge():
@@ -61,7 +65,13 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
     """Full-text search over concepts."""
     results = query_catalog(type_filter=args.type, search_term=" ".join(args.query))
     if args.verified_only:
-        results = [r for r in results if r.get("verified")]
+        # Current reviews only: one older than the last change doesn't
+        # count (OKF §5.3).
+        results = [
+            r
+            for r in results
+            if trust_tier(r.get("verified"), r.get("generated")) != "Unverified"
+        ]
     if args.limit and args.limit > 0:
         results = results[: args.limit]
     return results
@@ -84,7 +94,6 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
         "description": args.summary,
         "status": "stable",
         "generated": {"by": GENERATOR, "at": now_iso()},
-        "sources": [{"id": "kyo-cli", "resource": "kyo-cli"}],
     }
     if args.tag:
         concept_dict["tags"] = args.tag
@@ -231,7 +240,7 @@ def cmd_refresh(args: argparse.Namespace) -> Any:
 
 
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
-    """Export the catalogue as an OKF v0.2 bundle."""
+    """Export the catalogue as an OKF v0.3 bundle."""
     from kyo_mcp.bundle import export_bundle
 
     return export_bundle(args.out_dir, overwrite=args.overwrite)
@@ -245,15 +254,15 @@ def cmd_import_bundle(args: argparse.Namespace) -> Any:
 
 
 def cmd_validate_bundle(args: argparse.Namespace) -> Any:
-    """Check a bundle against OKF v0.2 conformance (§11)."""
+    """Check a bundle against OKF v0.3 with the specification's validator.
+    Exits 1 on a conformance error, or with --strict on a warning too."""
     from kyo_mcp.bundle import validate_bundle
 
     result = validate_bundle(args.bundle_dir)
-    if not result["conformant"]:
-        raise CommandError(
-            f"{len(result['errors'])} conformance error(s): "
-            + json.dumps(result["errors"])
-        )
+    failures = result["errors"] + (result["warnings"] if args.strict else [])
+    if failures:
+        kind = "finding(s)" if args.strict else "conformance error(s)"
+        raise CommandError(f"{len(failures)} {kind}: " + json.dumps(failures))
     return result
 
 
@@ -346,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_refresh)
 
-    p = subparsers.add_parser("export_bundle", help="Export as an OKF v0.2 bundle")
+    p = subparsers.add_parser("export_bundle", help="Export as an OKF v0.3 bundle")
     p.add_argument("out_dir")
     p.add_argument(
         "--overwrite",
@@ -360,9 +369,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_import_bundle)
 
     p = subparsers.add_parser(
-        "validate_bundle", help="Check OKF v0.2 conformance; exit 1 if not"
+        "validate_bundle",
+        help="Check a bundle against OKF v0.3; exit 1 on a conformance error",
     )
     p.add_argument("bundle_dir")
+    p.add_argument("--strict", action="store_true", help="exit 1 on warnings too")
     p.set_defaults(func=cmd_validate_bundle)
 
     p = subparsers.add_parser("trigger_reflection")

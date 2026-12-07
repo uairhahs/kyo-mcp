@@ -1,4 +1,4 @@
-"""Round-trip and OKF v0.2 conformance tests for OKFConcept's markdown
+"""Round-trip and OKF v0.3 conformance tests for OKFConcept's markdown
 serialization. Section references (§) are to docs/SPEC.md."""
 
 import re
@@ -9,13 +9,13 @@ from kyo_mcp.common import GENERATOR
 from kyo_mcp.database import create_concept, get_concept_by_id
 from kyo_mcp.okf_schema import (
     KYO_ID_KEY,
+    NotAConceptError,
     OKFConcept,
     _OKFLoader,
     normalize_instant,
     trust_tier,
 )
 from kyo_mcp.ontology import OntologyAnnotation
-from pydantic import ValidationError
 
 # Example documents copied from docs/SPEC.md §4.3, §4.4 and §10.2.
 SPEC_RESOURCE_CONCEPT = """\
@@ -262,9 +262,33 @@ class TestConsumerRules:
         concept, body = OKFConcept.from_markdown("---\ntype: Metric\n---\n")
         assert concept.type == "Metric" and body == ""
 
-    def test_missing_type_is_rejected(self):
-        with pytest.raises(ValidationError):
+    @pytest.mark.parametrize("value", ["", "null", "[]"])
+    def test_missing_type_is_not_a_concept(self, value):
+        # §3.2: without a type a file is not a concept, so it's skipped.
+        with pytest.raises(NotAConceptError):
+            OKFConcept.from_markdown(f"---\ntitle: No type\ntype: {value}\n---\nb\n")
+        with pytest.raises(NotAConceptError):
             OKFConcept.from_markdown("---\ntitle: No type\n---\nbody\n")
+
+    def test_odd_shapes_never_reject_a_concept(self):
+        """§11.2: blank is absent, one item is a list of one, an entry
+        without its required key is kept and ignored, and values outside
+        the vocabulary are kept."""
+        concept, _ = OKFConcept.from_markdown(
+            "---\ntype: t\ntitle: 2024\ntags: a, b\nstatus: archived\n"
+            "stale_after: ''\nsuperseded_by: null\ngenerated: {at: '2026-01-01'}\n"
+            "verified: {by: 'human:a'}\nsources: {title: no resource, usage_count: lots}\n"
+            "---\n"
+        )
+        assert concept.title == "2024"
+        assert concept.tags == ["a, b"]  # never split at commas
+        assert concept.status == "archived"
+        assert concept.stale_after is None and concept.superseded_by is None
+        assert concept.generated.by is None
+        assert concept.verified[0].at is None
+        assert concept.sources[0].resource is None
+        assert concept.sources[0].usage_count == "lots"
+        assert trust_tier(concept.verified, concept.generated) == "Unverified"
 
     def test_no_frontmatter_is_rejected(self):
         with pytest.raises(ValueError, match="no frontmatter"):
@@ -288,14 +312,38 @@ class TestConsumerRules:
 class TestProducerRules:
     def test_kyo_id_is_an_extension_key(self):
         """OKF's concept ID is the file path (§2), so Kyo's id is written
-        as an extension key, not `id`."""
+        as an extension key, named x-<producer>-<name> (§4.1)."""
         frontmatter = _frontmatter(_full_concept().to_markdown(BODY))
+        assert KYO_ID_KEY == "x-kyo-id"
         assert frontmatter[KYO_ID_KEY] == "kyo-0123456789ab"
-        assert "id" not in frontmatter
+        assert "id" not in frontmatter and "kyo_id" not in frontmatter
+
+    def test_kyo_0_2_keys_are_read_and_rewritten(self):
+        text = (
+            "---\ntype: t\nkyo_id: kyo-old\n"
+            "ontology: {scheme: SKOS, concept_uri: 'skos:Concept'}\n---\nb\n"
+        )
+        concept, _ = OKFConcept.from_markdown(text)
+        assert concept.id == "kyo-old" and concept.ontology.scheme == "SKOS"
+        assert concept.metadata == {}
+        frontmatter = concept.to_frontmatter()
+        assert frontmatter["x-kyo-id"] == "kyo-old" and "kyo_id" not in frontmatter
+        assert "x-kyo-ontology" in frontmatter and "ontology" not in frontmatter
+
+    def test_new_key_wins_over_the_old_one(self):
+        concept, _ = OKFConcept.from_markdown(
+            "---\ntype: t\nkyo_id: kyo-old\nx-kyo-id: kyo-new\n---\n"
+        )
+        assert concept.id == "kyo-new"
+
+    def test_someone_elses_ontology_scalar_is_kept(self):
+        concept, _ = OKFConcept.from_markdown("---\ntype: t\nontology: owl\n---\n")
+        assert concept.ontology is None
+        assert concept.to_frontmatter()["ontology"] == "owl"
 
     def test_ontology_is_written(self):
         frontmatter = _frontmatter(_full_concept().to_markdown(BODY))
-        assert frontmatter["ontology"] == {
+        assert frontmatter["x-kyo-ontology"] == {
             "scheme": "SKOS",
             "concept_uri": "skos:Concept",
         }
@@ -311,6 +359,17 @@ class TestProducerRules:
         assert frontmatter[KYO_ID_KEY] == "kyo-x"
         assert frontmatter["extra"] == 1
 
+    def test_version_matches_the_package(self):
+        import tomllib
+        from pathlib import Path
+
+        import kyo_mcp
+
+        pyproject = Path(__file__).parent.parent / "pyproject.toml"
+        project = tomllib.loads(pyproject.read_text())["project"]
+        assert project["version"] == kyo_mcp.__version__
+        assert GENERATOR == f"kyo-mcp/{kyo_mcp.__version__}"
+
     def test_generator_follows_actor_convention(self):
         """§7: tools are `<producer>/<version>`; `process:` is for processes."""
         assert re.fullmatch(r"kyo-mcp/[\w.+-]+", GENERATOR)
@@ -323,8 +382,9 @@ class TestNormalizeInstant:
     @pytest.mark.parametrize(
         "value, expected",
         [
-            ("2030-01-01", "2030-01-01T00:00:00Z"),
-            ("2030-01-01T12:30:00", "2030-01-01T12:30:00Z"),
+            ("2030-01-01", "2030-01-01"),  # a date is valid in v0.3 (§5)
+            ("2030-01-01T12:30:00", "2030-01-01T12:30:00Z"),  # no offset: UTC
+            ("2030-01-01T12:30:00.5", "2030-01-01T12:30:00.5Z"),
             ("2030-01-01T12:30:00Z", "2030-01-01T12:30:00Z"),
             ("2030-01-01T12:30:00+02:00", "2030-01-01T12:30:00+02:00"),
             ("not a date", "not a date"),
@@ -338,16 +398,19 @@ class TestNormalizeInstant:
         concept = OKFConcept.model_validate(
             {
                 "type": "t",
-                "stale_after": "2030-01-01",
-                "generated": {"by": GENERATOR, "at": "2026-01-01"},
-                "verified": {"by": "human:a", "at": "2026-01-02"},
+                "stale_after": "2030-01-01T00:00:00",
+                "generated": {"by": GENERATOR, "at": "2026-01-01T00:00:00"},
+                "verified": {"by": "human:a", "at": "2026-01-02T00:00:00"},
                 "sources": [{"resource": "r", "last_modified": "2026-01-03"}],
             }
         )
         assert concept.stale_after == "2030-01-01T00:00:00Z"
         assert concept.generated.at == "2026-01-01T00:00:00Z"
         assert concept.verified[0].at == "2026-01-02T00:00:00Z"
-        assert concept.sources[0].last_modified == "2026-01-03T00:00:00Z"
+        assert concept.sources[0].last_modified == "2026-01-03"
+
+
+AT = "2026-06-25T09:00:00Z"
 
 
 class TestTrustTier:
@@ -356,12 +419,43 @@ class TestTrustTier:
         [
             (None, "Unverified"),
             ([], "Unverified"),
-            ([{"by": "reference_agent/gemini-2.5-pro"}], "Machine-Confirmed"),
-            ([{"by": "process:nightly"}], "Machine-Confirmed"),
-            ([{"by": "process:nightly"}, {"by": "human:alice"}], "Human-Reviewed"),
-            ({"by": "human:alice"}, "Human-Reviewed"),
+            ([{"by": "reference_agent/gemini-2.5-pro", "at": AT}], "Machine-Confirmed"),
+            ([{"by": "process:nightly", "at": AT}], "Machine-Confirmed"),
+            ([{"by": "team:finance", "at": AT}], "Machine-Confirmed"),  # §7
+            (
+                [{"by": "process:nightly", "at": AT}, {"by": "human:alice", "at": AT}],
+                "Human-Reviewed",
+            ),
+            ({"by": "human:alice", "at": AT}, "Human-Reviewed"),
+            ({"by": "human:alice", "at": "2026-06-25"}, "Human-Reviewed"),
+            # §5.2: an event needs both by and at, or it doesn't count.
+            ([{"by": "human:alice"}], "Unverified"),
+            ([{"at": AT}], "Unverified"),
+            ([{"by": "human:alice", "at": "last tuesday"}], "Unverified"),
         ],
     )
     def test_tiers(self, verified, tier):
         """§5.3: any non-human verifier is machine-confirmed."""
         assert trust_tier(verified) == tier
+
+    @pytest.mark.parametrize(
+        "generated_at, tier",
+        [
+            ("2026-06-24T00:00:00Z", "Human-Reviewed"),  # reviewed after
+            (AT, "Human-Reviewed"),  # equal counts as current
+            ("2026-06-26T00:00:00Z", "Unverified"),  # changed since review
+            (None, "Human-Reviewed"),  # nothing to compare with
+        ],
+    )
+    def test_only_current_reviews_count(self, generated_at, tier):
+        """§5.3: a review older than generated.at was of other text."""
+        generated = {"by": "agent/x", "at": generated_at} if generated_at else None
+        assert trust_tier({"by": "human:alice", "at": AT}, generated) == tier
+
+    def test_an_older_human_and_a_newer_machine(self):
+        generated = {"by": "agent/x", "at": "2026-06-26T00:00:00Z"}
+        verified = [
+            {"by": "human:alice", "at": AT},
+            {"by": "process:nightly", "at": "2026-06-27T00:00:00Z"},
+        ]
+        assert trust_tier(verified, generated) == "Machine-Confirmed"

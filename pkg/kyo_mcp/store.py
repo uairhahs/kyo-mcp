@@ -1,6 +1,6 @@
 """The bundle store: OKF concept files are Kyo's source of truth.
 
-The catalogue lives in a directory of OKF v0.2 concept files, the bundle
+The catalogue lives in a directory of OKF v0.3 concept files, the bundle
 (docs/SPEC.md §3). SQLite (database.py) is an index derived from it: search,
 the link graph, and Kyo's own sync state. Every write goes through this
 module, which writes the file first and then re-indexes it, so the index
@@ -17,11 +17,13 @@ Safety rules:
   bundle store, or written straight to the index) are written out to files
   instead, so upgrading can't lose a catalogue.
 - A file that fails to parse (say, mid-edit) keeps its last indexed
-  version and is reported, until it parses again.
-- A file's identity is its `kyo_id`, else an id derived from its path
-  (bundle_format.path_derived_id). If two files claim one `kyo_id` (a copy,
-  a sync conflict), the first by path keeps it and the other is indexed
-  under its path-derived id, with a warning.
+  version and is reported, until it parses again. A markdown file that
+  was never a concept (no frontmatter or no `type`, such as a README) is
+  skipped, as §3.2 says, and listed in the report's `not_concepts`.
+- A file's identity is its `x-kyo-id` (`kyo_id` in files Kyo 0.2 wrote),
+  else an id derived from its path (bundle_format.path_derived_id). If two
+  files claim one id (a copy, a sync conflict), the first by path keeps it
+  and the other is indexed under its path-derived id, with a warning.
 """
 
 import contextlib
@@ -41,20 +43,26 @@ from kyo_mcp import database as db
 from kyo_mcp.bundle_format import (
     DEFAULT_RELATION,
     KYO_LINKS_KEY,
+    LEGACY_LINKS_KEY,
+    PATH_FIELD_RELATIONS,
+    allows_root_fallback,
     append_links_block,
     body_link_targets,
     concept_files,
+    declared_version,
     is_valid_bundle_path,
     is_valid_kyo_id,
     link_label,
     path_derived_id,
+    path_field_values,
     relative_link,
     resolve_link,
+    resolve_path_field,
     slugify,
     strip_links_block,
     suggested_path,
 )
-from kyo_mcp.okf_schema import OKFConcept, render_document
+from kyo_mcp.okf_schema import NotAConceptError, OKFConcept, render_document
 
 _lock = threading.RLock()
 # Lock file -> (open descriptor, nesting depth) for the locks this process
@@ -146,7 +154,7 @@ def write_file(file: Path, content: "str | bytes") -> None:
 
 
 def _normalized_links(entries: Any) -> List[Dict[str, str]]:
-    """`kyo_links` entries as {rel, target}, dropping malformed ones."""
+    """`x-kyo-links` entries as {rel, target}, dropping malformed ones."""
     out: List[Dict[str, str]] = []
     for entry in entries if isinstance(entries, list) else []:
         if isinstance(entry, dict) and entry.get("target"):
@@ -166,11 +174,12 @@ def render_concept(
     path: str,
     titles: Dict[str, str],
 ) -> str:
-    """A concept file: frontmatter (with `kyo_id` and `kyo_links`) and the
-    body, plus the generated links section for typed links the body
+    """A concept file: frontmatter (with `x-kyo-id` and `x-kyo-links`) and
+    the body, plus the generated links section for typed links the body
     doesn't already make."""
     frontmatter = concept.to_frontmatter()
     frontmatter.pop(KYO_LINKS_KEY, None)
+    frontmatter.pop(LEGACY_LINKS_KEY, None)
     links = _normalized_links(kyo_links)
     if links:
         frontmatter[KYO_LINKS_KEY] = links
@@ -276,12 +285,26 @@ def _write_unfiled(
     return len(unfiled)
 
 
+def _path_fields(row: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The path fields (§6.2) of an indexed concept."""
+    metadata = row.get("metadata") or {}
+    return path_field_values(
+        {
+            "resource": (row.get("resource") or {}).get("uri"),
+            "superseded_by": row.get("superseded_by"),
+            "sources": row.get("sources") or [],
+            **{k: metadata.get(k) for k in ("computation", "executor", "attester")},
+        }
+    )
+
+
 def _rebuild_links(db_path: Optional[Path]) -> int:
-    """Re-derive the whole link table from the files' bodies and
-    `kyo_links`. Returns how many links point at no concept (broken links
-    are tolerated, §6.1)."""
+    """Re-derive the whole link table from the files' bodies, their path
+    fields (§6.4) and `x-kyo-links`. Returns how many links point at no
+    concept (broken links are tolerated, §6.1)."""
     rows = db.query_catalog(db_path=db_path)
     ids = {r["bundle_path"]: r["id"] for r in rows if r.get("bundle_path")}
+    fallback = allows_root_fallback(declared_version(bundle_dir(db_path)))
     broken = 0
     for row in rows:
         path = row.get("bundle_path")
@@ -295,6 +318,14 @@ def _rebuild_links(db_path: Optional[Path]) -> int:
             (link["target"], link["rel"])
             for link in _normalized_links(row.get("file_links"))
         ]
+        for field, value in _path_fields(row):
+            target = resolve_path_field(value, path, ids.__contains__, fallback)
+            if target is not None and target != path:
+                relation = PATH_FIELD_RELATIONS[field]
+                if target in ids:
+                    links.add((ids[target], relation))
+                else:
+                    broken += 1
         for href, rel in targets:
             target = resolve_link(href, path)
             if target is None:
@@ -394,6 +425,7 @@ def refresh(
             "pending_memory_deletions": 0,
             "errors": [],
             "warnings": [],
+            "not_concepts": [],
         }
         rows = db.query_catalog(db_path=db_path)
         report["written"] = _write_unfiled(rows, root, db_path)
@@ -427,6 +459,17 @@ def refresh(
         for path, (file, data) in sorted(changed.items()):
             try:
                 concept, body = OKFConcept.from_markdown(data.decode("utf-8"))
+            except NotAConceptError as e:
+                if path not in by_path:  # a README and the like (§3.2)
+                    report["not_concepts"].append(f"{path}.md")
+                    continue
+                report["errors"].append(  # a concept mid-edit, most likely
+                    {
+                        "path": f"{path}.md",
+                        "message": f"{e} (keeping the last indexed version)",
+                    }
+                )
+                continue
             except Exception as e:  # noqa: BLE001 - reported per file
                 message = str(e).splitlines()[0] if str(e) else type(e).__name__
                 kept = " (keeping the last indexed version)" if path in by_path else ""
@@ -450,9 +493,9 @@ def refresh(
                 node_id = path_derived_id(path)
                 if wanted:
                     reason = (
-                        f"kyo_id {wanted!r} is already used by {claimed[wanted]}.md"
+                        f"x-kyo-id {wanted!r} is already used by {claimed[wanted]}.md"
                         if wanted in claimed
-                        else f"kyo_id {wanted!r} is not a valid id"
+                        else f"x-kyo-id {wanted!r} is not a valid id"
                     )
                     report["warnings"].append(
                         {
@@ -485,12 +528,16 @@ def refresh(
 
         for path, (concept, body, file, data) in parsed.items():
             links = concept.metadata.get(KYO_LINKS_KEY)
+            if links is None:
+                links = concept.metadata.get(LEGACY_LINKS_KEY)
             stored = concept.model_copy(
                 update={
                     "id": ids[path],
                     "bundle_path": path,
                     "metadata": {
-                        k: v for k, v in concept.metadata.items() if k != KYO_LINKS_KEY
+                        k: v
+                        for k, v in concept.metadata.items()
+                        if k not in (KYO_LINKS_KEY, LEGACY_LINKS_KEY)
                     },
                 }
             )
@@ -664,7 +711,7 @@ def delete_concept(
 def add_link(
     source_id: str, target_id: str, relation: str, db_path: Optional[Path] = None
 ) -> None:
-    """Add a typed link: a `kyo_links` entry in the source's file."""
+    """Add a typed link: an `x-kyo-links` entry in the source's file."""
     with locked(db_path):
         refresh(db_path)
         source = db.get_concept_by_id(source_id, db_path=db_path)

@@ -1,4 +1,4 @@
-"""Bridge layer connecting OKF v0.2 to Mnemosyne and Hindsight.
+"""Bridge layer connecting OKF v0.3 to Mnemosyne and Hindsight.
 
 This module provides functions to sync OKF concepts to external memory systems:
 - Mnemosyne: Spaced repetition for long-term retention
@@ -131,7 +131,7 @@ HINDSIGHT_CONCURRENCY = 8
 
 
 class BridgeLayer:
-    """Bridge layer connecting OKF v0.2 to external memory systems.
+    """Bridge layer connecting OKF v0.3 to external memory systems.
 
     This class provides methods to sync OKF concepts to:
     - Mnemosyne (spaced repetition)
@@ -763,8 +763,13 @@ class BridgeLayer:
                 "tags": [*(result.get("tags") or []), "source:hindsight-recall"],
                 "status": "stable",
                 "generated": {"by": GENERATOR, "at": now_iso()},
+                # §5.1: a source is a resource a consumer can follow or a
+                # scope; a URI names the Hindsight memory it came from.
                 "sources": [
-                    {"id": result.get("id") or new_id, "resource": "hindsight"}
+                    {
+                        "id": "hindsight",
+                        "resource": f"hindsight:{self.hindsight_bank}/{memory_id}",
+                    }
                 ],
             }
             # A file write under the store's cross-process lock: off the

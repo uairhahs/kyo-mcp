@@ -1,20 +1,21 @@
-"""OKF v0.2 bundle tools: export the store as a standalone bundle, import a
-bundle into the store, and check a bundle against the conformance rules.
+"""OKF v0.3 bundle tools: export the store as a standalone bundle, import a
+bundle into the store, and check a bundle against the specification.
 
 Section references (§) are to docs/SPEC.md. Kyo's store is itself a bundle
-(kyo_mcp/store.py), so both export and import copy concept files byte for
-byte: an imported file keeps its formatting until Kyo itself changes it.
-Export adds an `index.md` per directory (§8) for progressive disclosure.
+(kyo_mcp/store.py), so both export and import copy files byte for byte: an
+imported file keeps its formatting until Kyo itself changes it. Assets
+(files that aren't markdown, such as attester code or a `references/`
+copy, §3.2 and §6.3) travel with the concepts. Export adds an `index.md`
+per directory (§8) for progressive disclosure, and keeps the bundle
+metadata (§8.1) of the store's own root `index.md`.
 """
 
 import datetime
 import json
 import posixpath
-import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-import yaml
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.bundle_format import (
@@ -30,10 +31,34 @@ from kyo_mcp.bundle_format import (
 )
 from kyo_mcp.common import GENERATOR
 from kyo_mcp.okf_schema import OKFConcept, parse_frontmatter, render_document
+from kyo_mcp.vendor import okf_validate
 
 EXPORT_MANIFEST = ".kyo-export.json"
 
-_LOG_DATE_HEADING = re.compile(r"^## (\d{4}-\d{2}-\d{2})\s*$")
+
+def asset_files(root: Path) -> Iterable[Tuple[Path, str]]:
+    """(file, path in the bundle) for every asset (§3.2): a file whose name
+    doesn't end in `.md`, outside hidden files and directories, and not a
+    symbolic link out of the bundle."""
+    resolved_root = root.resolve()
+    for file in sorted(root.rglob("*")):
+        rel = file.relative_to(root)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if file.suffix == ".md" or not file.is_file():
+            continue
+        if file.is_symlink() and not file.resolve().is_relative_to(resolved_root):
+            continue
+        yield file, rel.as_posix()
+
+
+def root_metadata(root: Path) -> Dict[str, Any]:
+    """The frontmatter of a bundle's root `index.md` (§8.1), or {}."""
+    try:
+        frontmatter, _ = parse_frontmatter((root / "index.md").read_text("utf-8"))
+    except Exception:  # noqa: BLE001 - absent or unreadable: no metadata
+        return {}
+    return frontmatter if isinstance(frontmatter, dict) else {}
 
 
 class BundleError(ValueError):
@@ -51,7 +76,7 @@ def _clear_previous_export(out: Path) -> None:
     parents: Set[Path] = set()
     for rel in manifest.get("files", []):
         target = (out / rel).resolve()
-        if root in target.parents and target.suffix == ".md":
+        if root in target.parents and target.name != EXPORT_MANIFEST:
             target.unlink(missing_ok=True)
             parent = target.parent
             while parent != root:
@@ -63,9 +88,13 @@ def _clear_previous_export(out: Path) -> None:
 
 
 def _index_document(
-    directory: str, concepts: List[Tuple[str, Dict[str, Any]]], subdirs: List[str]
+    directory: str,
+    concepts: List[Tuple[str, Dict[str, Any]]],
+    subdirs: List[str],
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """An index.md (§8): concepts in this directory, then subdirectories."""
+    """An index.md (§8): concepts in this directory, then subdirectories.
+    The bundle-root one carries `metadata` (§8.1) as its frontmatter."""
     lines: List[str] = []
     if concepts:
         lines += ["# Concepts", ""]
@@ -84,16 +113,18 @@ def _index_document(
         lines.append("")
     body = "\n".join(lines)
     if directory == "":
-        # §8, §12: the bundle-root index may declare okf_version.
-        return render_document({"okf_version": OKF_VERSION}, body)
+        # §8.1: the bundle-root index declares okf_version, and keeps the
+        # rest of the bundle's metadata.
+        return render_document({**(metadata or {}), "okf_version": OKF_VERSION}, body)
     return body
 
 
 def export_bundle(
     out_dir: str, overwrite: bool = False, db_path: Optional[Path] = None
 ) -> Dict[str, Any]:
-    """Write a standalone copy of the store to `out_dir`, with an index.md
-    in every directory (§8).
+    """Write a standalone copy of the store to `out_dir`: its concepts and
+    assets, with an index.md in every directory (§8). The root index.md
+    keeps the bundle metadata (§8.1) of the store's own, if it has one.
 
     `out_dir` must be missing or empty, unless it holds a previous Kyo
     export and `overwrite` is set: then only the files that export wrote
@@ -139,6 +170,12 @@ def export_bundle(
         written.append(f"{path}.md")
         by_dir.setdefault(posixpath.dirname(path), []).append((path, rows[path]))
 
+    for file, path in asset_files(source):
+        target = out / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
+        written.append(path)
+
     directories: Set[str] = {""}
     for path in written:
         parent = posixpath.dirname(path)
@@ -153,8 +190,9 @@ def export_bundle(
         )
         index = out / directory / "index.md"
         index.parent.mkdir(parents=True, exist_ok=True)
+        metadata = root_metadata(source) if directory == "" else None
         index.write_text(
-            _index_document(directory, by_dir.get(directory, []), subdirs),
+            _index_document(directory, by_dir.get(directory, []), subdirs, metadata),
             encoding="utf-8",
         )
         written.append(posixpath.join(directory, "index.md"))
@@ -185,16 +223,18 @@ def export_bundle(
 
 
 def import_bundle(bundle_dir: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
-    """Copy an OKF bundle's concept files into the store, byte for byte, at
-    the same paths, then index them.
+    """Copy an OKF bundle's concept files and assets into the store, byte
+    for byte, at the same paths, then index them.
 
     A file is the same concept as one already in the store if it has the
-    same id: its `kyo_id`, else the id derived from its path. Such a file
+    same id: its `x-kyo-id`, else the id derived from its path. Such a file
     replaces the stored one. A file whose path holds a different concept,
-    or whose `kyo_id` is used at another path, is skipped and reported, as
+    or whose `x-kyo-id` is used at another path, is skipped and reported, as
     is a file that isn't a concept document. As a consumer must (§11),
     unknown types and keys, missing index files, and broken links are
     accepted. `index.md` and `log.md` aren't concepts and aren't copied.
+    An asset is copied unless the store holds a different file at its
+    path, which is kept and reported in `skipped`.
     """
     root = Path(bundle_dir).expanduser()
     if not root.is_dir():
@@ -259,6 +299,19 @@ def _import_files(
         path_of[node_id] = path
         imported.append(path)
 
+    assets = 0
+    for file, path in asset_files(root):
+        data = file.read_bytes()
+        dest = target_root / path
+        if dest.exists() and dest.read_bytes() != data:
+            skipped.append(
+                {"path": path, "reason": "the store already has a different file here"}
+            )
+            continue
+        if not dest.exists():
+            store.write_file(dest, data)
+        assets += 1
+
     report = store.refresh(db_path)
     indexed = {
         r["bundle_path"]
@@ -276,6 +329,7 @@ def _import_files(
         "bundle": str(root),
         "store": str(target_root),
         "concepts": len(imported),
+        "assets": assets,
         "created": created,
         "updated": updated,
         "unchanged": unchanged,
@@ -288,133 +342,49 @@ def _import_files(
 # --- Validation --------------------------------------------------------------
 
 
-def _problem(path: str, rule: str, message: str) -> Dict[str, str]:
-    return {"path": path, "rule": rule, "message": message}
+def validate_bundle(
+    bundle_dir: str, now: Optional[datetime.datetime] = None
+) -> Dict[str, Any]:
+    """Check a bundle against OKF v0.3 with the specification's own
+    validator (kyo_mcp/vendor/okf_validate.py, from the OKF repository).
 
-
-def _check_index(name: str, at_root: bool, frontmatter: Any, body: str, out) -> None:
-    errors, warnings = out
-    if frontmatter is not None:
-        extra = (
-            set(frontmatter) - {"okf_version"}
-            if isinstance(frontmatter, dict)
-            else {"?"}
-        )
-        if not at_root:
-            errors.append(
-                _problem(
-                    name, "§8", "only the bundle-root index.md may have frontmatter"
-                )
-            )
-        elif extra:
-            errors.append(
-                _problem(
-                    name,
-                    "§8",
-                    "bundle-root index.md frontmatter may only carry "
-                    f"okf_version, found {sorted(extra)}",
-                )
-            )
-    if not re.search(r"^#{1,6} ", body, re.MULTILINE):
-        warnings.append(_problem(name, "§8", "no section heading"))
-
-
-def _check_log(name: str, body: str, out) -> None:
-    errors, warnings = out
-    dates: List[str] = []
-    for line in body.splitlines():
-        if not line.startswith("## "):
-            continue
-        match = _LOG_DATE_HEADING.match(line)
-        if not match:
-            errors.append(
-                _problem(name, "§9", f"date heading is not YYYY-MM-DD: {line!r}")
-            )
-            continue
-        try:
-            datetime.date.fromisoformat(match.group(1))
-        except ValueError:
-            errors.append(_problem(name, "§9", f"not a real date: {line!r}"))
-            continue
-        dates.append(match.group(1))
-    if dates != sorted(dates, reverse=True):
-        warnings.append(_problem(name, "§9", "entries are not newest first"))
-
-
-def validate_bundle(bundle_dir: str) -> Dict[str, Any]:
-    """Check a bundle against the OKF v0.2 conformance rules (§11).
-
-    Errors break conformance: a concept document without parseable YAML
-    frontmatter or without a non-empty `type` (§11.1, §11.2), or an
-    `index.md` / `log.md` that doesn't follow §8 / §9 (§11.3). Warnings
-    are soft guidance a consumer must tolerate, such as broken links.
+    Errors break conformance (§11.1): frontmatter that isn't a YAML mapping
+    or repeats a key, frontmatter on an `index.md` below the root or on a
+    `log.md`, and log date headings that aren't YYYY-MM-DD. Warnings are
+    values that don't follow the other sections, such as a malformed
+    timestamp, a path field that resolves nowhere, or a markdown file that
+    isn't a concept (§3.2). Info needs no fix: a stale concept, a review
+    older than the last change (finding I204), extension keys without the
+    `x-` prefix. Every finding has a `code`, `path`, `line` and `message`.
     """
     root = Path(bundle_dir).expanduser()
     if not root.is_dir():
         raise BundleError(f"{root} is not a directory")
-    errors: List[Dict[str, str]] = []
-    warnings: List[Dict[str, str]] = []
-    concept_ids: Set[str] = set()
-    bodies: List[Tuple[str, str]] = []
-    concepts = 0
-
-    for file in sorted(root.rglob("*.md")):
-        rel = file.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts) or not file.is_file():
-            continue
-        name = rel.as_posix()
-        try:
-            text = file.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            errors.append(_problem(name, "§4", "not valid UTF-8"))
-            continue
-        try:
-            frontmatter, body = parse_frontmatter(text)
-        except yaml.YAMLError as e:
-            errors.append(
-                _problem(name, "§11.1", f"frontmatter is not valid YAML: {e}")
-            )
-            continue
-
-        if file.name.lower() == "index.md":
-            at_root = rel.parent == Path(".")
-            _check_index(name, at_root, frontmatter, body, (errors, warnings))
-            continue
-        if file.name.lower() == "log.md":
-            _check_log(name, body, (errors, warnings))
-            continue
-
-        concepts += 1
-        if frontmatter is None:
-            errors.append(_problem(name, "§11.1", "no YAML frontmatter block"))
-            continue
-        if not isinstance(frontmatter, dict):
-            errors.append(_problem(name, "§11.1", "frontmatter is not a mapping"))
-            continue
-        kind = frontmatter.get("type")
-        if not isinstance(kind, str) or not kind.strip():
-            errors.append(_problem(name, "§11.2", "missing or empty `type`"))
-            continue
-        concept_id = rel.with_suffix("").as_posix()
-        concept_ids.add(concept_id)
-        bodies.append((concept_id, body))
-
-    for concept_id, body in bodies:
-        for href in body_link_targets(body):
-            target = resolve_link(href, concept_id)
-            if target is not None and target not in concept_ids:
-                warnings.append(
-                    _problem(
-                        f"{concept_id}.md", "§6.1", f"broken link (tolerated): {href}"
-                    )
-                )
-
+    checker = okf_validate.Checker(
+        root.resolve(), now or datetime.datetime.now(datetime.timezone.utc)
+    )
+    checker.run()
+    findings = {"error": [], "warning": [], "info": []}
+    for finding in checker.findings:
+        findings[finding.level].append(
+            {
+                "path": finding.path,
+                "line": finding.line,
+                "code": finding.code,
+                "message": finding.message,
+            }
+        )
+    not_concepts = sum(f["code"] == "W120" for f in findings["warning"])
+    concepts = sum(1 for _ in concept_files(root)) - not_concepts
     return {
-        "conformant": not errors,
+        "conformant": not findings["error"],
         "okf_version": OKF_VERSION,
+        "declared_version": checker.okf_version,
+        "files_checked": checker.files_checked,
         "concepts": concepts,
-        "errors": errors,
-        "warnings": warnings,
+        "errors": findings["error"],
+        "warnings": findings["warning"],
+        "info": findings["info"],
     }
 
 

@@ -1,12 +1,14 @@
-"""OKF v0.2 bundle conventions shared by the store and the bundle tools:
-concept paths and ids, links, and Kyo's generated links section.
+"""OKF v0.3 bundle conventions shared by the store and the bundle tools:
+concept paths and ids, links and path fields, and Kyo's generated links
+section.
 
 Section references (§) are to docs/SPEC.md. A concept's OKF id is its file
 path in the bundle minus `.md` (§2), concepts link with standard markdown
-links (§6.1), and `index.md` / `log.md` are reserved (§3.1).
+links (§6.1), path fields such as `superseded_by` resolve by the same rules
+(§6.2), and `index.md` / `log.md` are reserved (§3.1).
 
-OKF links are untyped (§6.1), so Kyo's typed links travel as a
-`kyo_links` extension key (§4.1) and, so that plain OKF consumers still
+OKF links are untyped (§6.1), so Kyo's typed links travel as an
+`x-kyo-links` extension key (§4.1) and, so that plain OKF consumers still
 see the edge, as an ordinary relative link in a generated section between
 LINKS_START and LINKS_END. Reading a file strips that section again.
 """
@@ -16,13 +18,27 @@ import re
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import unquote
 
-OKF_VERSION = "0.2"
+import yaml
+
+OKF_VERSION = "0.3"
 RESERVED_FILENAMES = frozenset({"index.md", "log.md"})  # §3.1
-KYO_LINKS_KEY = "kyo_links"
+KYO_LINKS_KEY = "x-kyo-links"
+LEGACY_LINKS_KEY = "kyo_links"  # Kyo 0.2's name; still read
 DEFAULT_RELATION = "references"
+
+# §6.4: a path field that resolves to a concept is a graph edge. OKF's
+# edges are untyped; Kyo names each by the field it comes from.
+PATH_FIELD_RELATIONS = {
+    "superseded_by": "superseded_by",
+    "sources": "derives_from",
+    "resource": "references",
+    "computation": "references",
+    "executor": "references",
+    "attester": "references",
+}
 LINKS_START = "<!-- kyo:links -->"
 LINKS_END = "<!-- /kyo:links -->"
 
@@ -50,9 +66,9 @@ _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def path_derived_id(bundle_path: str) -> str:
-    """The id of a concept file that carries no `kyo_id`: derived from its
+    """The id of a concept file that carries no `x-kyo-id`: derived from its
     path, so every device indexing the same bundle agrees on it, and it
-    survives edits. A file that moves without a `kyo_id` is a new concept,
+    survives edits. A file that moves without an `x-kyo-id` is a new concept,
     as in OKF itself, where the path is the identity (§2)."""
     return f"kyo-{uuid.uuid5(_ID_NAMESPACE, bundle_path).hex[:12]}"
 
@@ -88,16 +104,49 @@ def suggested_path(
 
 
 def concept_files(root: Path) -> Iterable[Tuple[Path, str]]:
-    """(file, concept path) for every concept document in a bundle,
-    skipping reserved files (§3.1), hidden files and directories (such as
-    .git, or a sync tool's temporary files), and non-markdown files."""
+    """(file, concept path) for every markdown file that may be a concept
+    (§3.2): skipping reserved files (§3.1), hidden files and directories
+    (such as .git, or a sync tool's temporary files), non-markdown files,
+    and symbolic links that lead out of the bundle."""
+    resolved_root = root.resolve()
     for file in sorted(root.rglob("*.md")):
         rel = file.relative_to(root)
         if any(part.startswith(".") for part in rel.parts):
             continue
         if file.name.lower() in RESERVED_FILENAMES or not file.is_file():
             continue
+        if file.is_symlink() and not file.resolve().is_relative_to(resolved_root):
+            continue
         yield file, rel.with_suffix("").as_posix()
+
+
+def declared_version(root: Path) -> Optional[str]:
+    """The `okf_version` the bundle-root index.md declares (§8.1), if any."""
+    index = root / "index.md"
+    try:
+        text = index.read_text(encoding="utf-8").lstrip("\ufeff")
+    except (OSError, UnicodeDecodeError):
+        return None
+    match = re.match(r"---[ \t]*\r?\n(.*?)^---[ \t]*$", text, re.DOTALL | re.MULTILINE)
+    if not match:
+        return None
+    try:
+        meta = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        return None
+    version = meta.get("okf_version") if isinstance(meta, dict) else None
+    return None if version is None else str(version)
+
+
+def allows_root_fallback(version: Optional[str]) -> bool:
+    """§6.2: a bundle that declares okf_version 0.2 or earlier, or none,
+    may resolve a bare path field from the bundle root."""
+    if version is None:
+        return True
+    try:
+        return tuple(int(part) for part in version.split(".")) <= (0, 2)
+    except ValueError:
+        return False
 
 
 # --- Links -------------------------------------------------------------------
@@ -122,6 +171,50 @@ def resolve_link(href: str, from_path: str) -> Optional[str]:
     if target.startswith("..") or target in (".", ""):
         return None
     return target[: -len(".md")]
+
+
+def path_field_values(frontmatter: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """(field, value) for every path field in a concept's frontmatter
+    (§6.2): `resource`, `sources[].resource`, `superseded_by`, and the
+    §10 `computation`, `executor.resource` and `attester.resource`."""
+    out: List[Tuple[str, str]] = []
+
+    def add(field: str, value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            out.append((field, value.strip()))
+
+    add("resource", frontmatter.get("resource"))
+    add("superseded_by", frontmatter.get("superseded_by"))
+    add("computation", frontmatter.get("computation"))
+    sources = frontmatter.get("sources")
+    for entry in sources if isinstance(sources, list) else [sources]:
+        if isinstance(entry, dict):
+            add("sources", entry.get("resource"))
+    for key in ("executor", "attester"):
+        value = frontmatter.get(key)
+        if isinstance(value, dict):
+            add(key, value.get("resource"))
+    return out
+
+
+def resolve_path_field(
+    value: str, from_path: str, exists, root_fallback: bool
+) -> Optional[str]:
+    """The concept path a path field names (§6.2), or None. `exists` says
+    whether a concept path is in the bundle. A bare value resolves from the
+    file's directory; in a bundle that allows it, one that doesn't resolve
+    there is tried from the bundle root (the v0.2 rule). A scope descriptor
+    in `sources` (prose, with spaces) is not a path."""
+    if any(ch.isspace() for ch in value):
+        return None
+    target = resolve_link(value, from_path)
+    if target is not None and exists(target):
+        return target
+    if root_fallback and not value.startswith("/") and not _URL_SCHEME.match(value):
+        rooted = resolve_link(f"/{value}", from_path)
+        if rooted is not None and exists(rooted):
+            return rooted
+    return target
 
 
 def relative_link(target_path: str, from_path: str) -> str:
