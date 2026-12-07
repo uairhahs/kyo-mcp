@@ -67,9 +67,9 @@
       <line x1="628" y1="272" x2="660" y2="272" opacity="0.6"/><line x1="628" y1="288" x2="664" y2="288" opacity="0.6"/></g>
   </g>
 
-  <!-- the review: a vermilion seal -->
+  <!-- the review: a matcha seal -->
   <g transform="translate(812,228) rotate(-6)">
-    <rect x="-17" y="-17" width="34" height="34" rx="5" fill="#b8432f"/>
+    <rect x="-17" y="-17" width="34" height="34" rx="5" fill="#5f7f4f"/>
     <path d="M -8,0 l 5,6 l 11,-12" stroke="#f8f3e8" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <g class="serif" font-size="15" font-style="italic" fill="#7a7062" text-anchor="middle">

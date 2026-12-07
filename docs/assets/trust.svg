@@ -30,7 +30,7 @@
   <!-- events -->
   <circle cx="124" cy="178" r="9" fill="#f8f3e8" stroke="#2e2b27" stroke-width="2.5"/>
   <g transform="translate(430,178) rotate(-6)">
-    <rect x="-15" y="-15" width="30" height="30" rx="4" fill="#b8432f"/>
+    <rect x="-15" y="-15" width="30" height="30" rx="4" fill="#5f7f4f"/>
     <path d="M -7,0 l 4.5,5.5 l 10,-11" stroke="#f8f3e8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <circle cx="704" cy="178" r="6" fill="#8a6d3b"/>
