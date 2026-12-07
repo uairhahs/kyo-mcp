@@ -385,7 +385,8 @@ async def sync_to_mnemosyne(node_id: str) -> str:
 
 @kyo_tool
 async def sync_to_hindsight(node_id: str) -> str:
-    """Queue a knowledge node for Hindsight fact extraction.
+    """Queue a knowledge node for Hindsight fact extraction: its title,
+    description, tags and markdown body.
 
     This submits the node asynchronously (Hindsight's own async=true
     retain mode) and returns as soon as it's queued. Fact extraction
