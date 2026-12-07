@@ -127,8 +127,8 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="5
        from Yuji Boku (SIL Open Font License 1.1), converted to outlines. -->
   <defs>
     <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="90" y1="430" x2="430" y2="80">
-      <stop offset="0" stop-color="#a87a2a"/>
-      <stop offset="1" stop-color="#d8b56a"/>
+      <stop offset="0" stop-color="#94661c"/>
+      <stop offset="1" stop-color="#bf9440"/>
     </linearGradient>
     <filter id="rough" x="-5%" y="-5%" width="110%" height="110%">
       <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="7"/>
