@@ -11,9 +11,11 @@ repetition).
 
 ```bash
 export KYO_BUNDLE_DIR=~/knowledge
-uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp   # MCP server, stdio
-uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-cli search_concepts "query"
+uvx kyo-mcp                                     # MCP server, stdio
+uvx --from kyo-mcp kyo-cli search_concepts "query"
 ```
+
+Or `uv tool install kyo-mcp` to put `kyo-mcp` and `kyo-cli` on your `PATH`.
 
 From a clone: `uv run kyo-mcp`, `uv run kyo-cli`, `uv run pytest`.
 

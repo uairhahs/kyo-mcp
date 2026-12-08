@@ -61,19 +61,28 @@ repetition.
 
 ## Quick start
 
-Run it with no clone, pointing it at the folder that will hold your
-knowledge:
+Kyo is on [PyPI](https://pypi.org/project/kyo-mcp/). Run it with no
+clone, pointing it at the folder that will hold your knowledge:
 
 ```bash
 export KYO_BUNDLE_DIR=~/knowledge
-uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp
+uvx kyo-mcp
 ```
+
+Or install it as a tool, which puts `kyo-mcp` and `kyo-cli` on your
+`PATH`:
+
+```bash
+uv tool install kyo-mcp
+```
+
+To run the latest unreleased code from `main` instead, use
+`uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp`.
 
 Add it to an MCP client. In Claude Code:
 
 ```bash
-claude mcp add kyo -e KYO_BUNDLE_DIR=$HOME/knowledge -- \
-  uvx --from "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg" kyo-mcp
+claude mcp add kyo -e KYO_BUNDLE_DIR=$HOME/knowledge -- uvx kyo-mcp
 ```
 
 Or in any client's JSON config:
@@ -83,11 +92,7 @@ Or in any client's JSON config:
   "mcpServers": {
     "kyo": {
       "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/uairhahs/kyo-mcp#subdirectory=pkg",
-        "kyo-mcp"
-      ],
+      "args": ["kyo-mcp"],
       "env": { "KYO_BUNDLE_DIR": "/home/you/knowledge" }
     }
   }
@@ -347,8 +352,8 @@ those in place, since the bank may hold memories Kyo didn't write.
 
 ## Running as a service
 
-No system packaging ships with this repo. Run `pkg/` with uv (`uvx`, or
-`uv tool install` from the repo) under whatever your system uses, such as a
+No system packaging ships with this repo. Run Kyo with uv (`uvx kyo-mcp`, or
+`uv tool install kyo-mcp`) under whatever your system uses, such as a
 systemd unit running
 `kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
 `KYO_DATA_DIR` set to a writable directory. nixpkgs' `mcp` is 1.x, too old
