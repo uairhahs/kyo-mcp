@@ -22,4 +22,4 @@ tools, the CLI, configuration and safety, and
 [docs/OKF.md](https://github.com/uairhahs/kyo-mcp/blob/main/docs/OKF.md)
 how Kyo implements OKF v0.3.
 
-License: MIT.
+License: [MPL-2.0](https://github.com/uairhahs/kyo-mcp/blob/main/LICENSE).

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-08)
 
 ### Added
 
@@ -10,6 +10,14 @@
   a bank may hold memories Kyo didn't write. Such documents can't be reached
   by a resync, a status tag or a delete, so a retired fact in one is
   otherwise recalled indefinitely.
+
+### Changed
+
+- **Kyo is licensed under the Mozilla Public License 2.0.** The README
+  said MIT, but the repository had no license file. Under MPL-2.0 you can
+  use Kyo in any project, open or closed; changes to Kyo's own files are
+  shared under the same license.
+- Kyo is published to PyPI as `kyo-mcp`, so `uvx kyo-mcp` works.
 
 ## 0.3.1 (2026-12-07)
 
