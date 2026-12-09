@@ -34,6 +34,7 @@ from kyo_mcp.database import (
     get_mnemosyne_memory_id,
     get_pending_deletion,
     get_sync_hash,
+    holds_hindsight_copy,
     list_pending_deletions,
     list_pending_hindsight_operations,
     query_catalog,
@@ -159,6 +160,24 @@ def reflect_timeout() -> float:
 # just keeps a large catalogue from opening hundreds of sockets at once.
 HINDSIGHT_CONCURRENCY = 8
 
+HINDSIGHT_NOT_CONFIGURED = (
+    "Hindsight isn't configured: set HINDSIGHT_API_BASE_URL to the Hindsight "
+    "API (such as http://localhost:8888) to use it"
+)
+
+
+def hindsight_configured() -> bool:
+    """Whether Hindsight is in use: HINDSIGHT_API_BASE_URL is set. Kyo is
+    complete without it; the Hindsight tools are an add-on."""
+    return bool(os.environ.get("HINDSIGHT_API_BASE_URL", "").strip())
+
+
+class HindsightNotConfigured(RuntimeError):
+    """A Hindsight call was made with no HINDSIGHT_API_BASE_URL set."""
+
+    def __init__(self, message: str = HINDSIGHT_NOT_CONFIGURED) -> None:
+        super().__init__(message)
+
 
 class BridgeLayer:
     """Bridge layer connecting OKF v0.3 to external memory systems.
@@ -175,8 +194,8 @@ class BridgeLayer:
     Attributes:
         db_path: Path to the SQLite database
         mnemosyne_config: Configuration for Mnemosyne integration
-        hindsight_url: URL for Hindsight API (default: $HINDSIGHT_API_BASE_URL,
-            falling back to http://localhost:8888)
+        hindsight_url: URL for Hindsight API (default: $HINDSIGHT_API_BASE_URL);
+            None when unset, and then Hindsight is not used at all
         hindsight_namespace / hindsight_bank: where memories are stored
             (default: $HINDSIGHT_NAMESPACE or "default", $HINDSIGHT_BANK or "kyo")
         last_error: description of the most recent failure, for callers
@@ -201,7 +220,9 @@ class BridgeLayer:
                 positional parameter is type_filter, not db_path.
             mnemosyne_config: Configuration for Mnemosyne integration
             hindsight_url: URL for Hindsight API. Defaults to the
-                HINDSIGHT_API_BASE_URL env var, then http://localhost:8888.
+                HINDSIGHT_API_BASE_URL env var. With neither, Hindsight is
+                off: its calls fail with HindsightNotConfigured, and full
+                syncs and deletes leave it out.
             hindsight_api_key: Bearer token for a hosted Hindsight instance
                 (e.g. Hindsight Cloud) that requires authentication.
                 Defaults to the HINDSIGHT_API_KEY env var, then None. A
@@ -214,10 +235,9 @@ class BridgeLayer:
         """
         self.db_path = db_path
         self.mnemosyne_config = mnemosyne_config or {}
-        self.hindsight_url = (
-            hindsight_url
-            or os.environ.get("HINDSIGHT_API_BASE_URL", "http://localhost:8888")
-        ).rstrip("/")
+        self.hindsight_url: Optional[str] = (
+            hindsight_url or os.environ.get("HINDSIGHT_API_BASE_URL", "")
+        ).strip().rstrip("/") or None
         self.hindsight_api_key = hindsight_api_key or os.environ.get(
             "HINDSIGHT_API_KEY"
         )
@@ -239,7 +259,13 @@ class BridgeLayer:
             return {"Authorization": f"Bearer {self.hindsight_api_key}"}
         return {}
 
+    @property
+    def hindsight_enabled(self) -> bool:
+        return self.hindsight_url is not None
+
     def _bank_url(self, path: str) -> str:
+        if self.hindsight_url is None:
+            raise HindsightNotConfigured()
         return (
             f"{self.hindsight_url}/v1/{self.hindsight_namespace}"
             f"/banks/{self.hindsight_bank}/{path}"
@@ -547,15 +573,57 @@ class BridgeLayer:
         forgotten.
 
         Returns a status per system: "deleted", "not_found" (nothing
-        there to delete), "untracked" (Mnemosyne only: synced before
+        there to delete), "not_synced" (Hindsight only: the node never
+        reached it, so it isn't contacted), "not_configured" (Hindsight
+        only: HINDSIGHT_API_BASE_URL is unset and nothing records the node
+        reaching Hindsight), "untracked" (Mnemosyne only: synced before
         memory ids were recorded, so it can't be found), or "error" with
         last_error set. Local state is left untouched either way.
+
+        A node recorded as synced to Hindsight while Hindsight isn't
+        configured is an error: its memories can't be removed, so it is
+        kept unless deleted locally only.
 
         Works for a node that's already gone from the catalogue too: what
         its row tracked is then read from its tombstone (pending_deletions).
         """
         result = {"hindsight": "error", "mnemosyne": "error"}
         tombstone = get_pending_deletion(node_id, db_path=self.db_path) or {}
+        holds = holds_hindsight_copy(node_id, db_path=self.db_path)
+        if holds is False:
+            result["hindsight"] = "not_synced"
+        elif not self.hindsight_enabled:
+            if holds:
+                self._fail(
+                    f"{node_id} was synced to Hindsight, but "
+                    "HINDSIGHT_API_BASE_URL isn't set, so its memories there "
+                    "can't be removed"
+                )
+            else:
+                result["hindsight"] = "not_configured"
+        else:
+            await self._delete_from_hindsight(node_id, tombstone, result)
+
+        memory_id = get_mnemosyne_memory_id(
+            node_id, db_path=self.db_path
+        ) or tombstone.get("mnemosyne_memory_id")
+        if not memory_id:
+            result["mnemosyne"] = "untracked"
+            return result
+        try:
+            from mnemosyne import forget
+
+            forgotten = await asyncio.to_thread(forget, memory_id)
+            result["mnemosyne"] = "deleted" if forgotten else "not_found"
+        except Exception as e:
+            self._fail(f"Failed to delete {node_id} from Mnemosyne: {e}")
+        return result
+
+    async def _delete_from_hindsight(
+        self, node_id: str, tombstone: Dict[str, Any], result: Dict[str, str]
+    ) -> None:
+        """Cancel the node's in-flight retain, then delete its document;
+        sets result["hindsight"], or last_error on failure."""
         try:
             pending = get_hindsight_operation(node_id, db_path=self.db_path)
             operation = (
@@ -585,21 +653,6 @@ class BridgeLayer:
                 raise RuntimeError(f"HTTP {response.status_code} - {response.text}")
         except Exception as e:
             self._fail(f"Failed to delete {node_id} from Hindsight: {e}")
-
-        memory_id = get_mnemosyne_memory_id(
-            node_id, db_path=self.db_path
-        ) or tombstone.get("mnemosyne_memory_id")
-        if not memory_id:
-            result["mnemosyne"] = "untracked"
-            return result
-        try:
-            from mnemosyne import forget
-
-            forgotten = await asyncio.to_thread(forget, memory_id)
-            result["mnemosyne"] = "deleted" if forgotten else "not_found"
-        except Exception as e:
-            self._fail(f"Failed to delete {node_id} from Mnemosyne: {e}")
-        return result
 
     async def check_hindsight_operation(self, node_id: str) -> Dict[str, Any]:
         """Poll the status of a node's in-flight Hindsight sync operation.
@@ -1004,8 +1057,13 @@ class BridgeLayer:
         and reports documents that no node owns (see
         _find_hindsight_orphans); it doesn't delete them.
 
+        Without Hindsight configured (no HINDSIGHT_API_BASE_URL) only
+        Mnemosyne is synced, `hindsight` is "not_configured", and verify has
+        nothing to check.
+
         Returns:
-            Dictionary of counts: total, mnemosyne_success,
+            Dictionary of counts: total, hindsight ("configured" or
+            "not_configured"), mnemosyne_success,
             hindsight_success (queued or already current),
             hindsight_completed (in-flight operations found finished),
             hindsight_verified / hindsight_stale / hindsight_unverified
@@ -1017,8 +1075,10 @@ class BridgeLayer:
             deletions_completed / deletions_failed (memories of concepts
             removed outside the delete tool, see process_pending_deletions)
         """
+        hindsight = self.hindsight_enabled
         stats: Dict[str, Any] = {
             "total": 0,
+            "hindsight": "configured" if hindsight else "not_configured",
             "mnemosyne_success": 0,
             "hindsight_success": 0,
             "hindsight_completed": 0,
@@ -1044,14 +1104,18 @@ class BridgeLayer:
                     stats["deletions_failed"] = deletions["failed"]
                     deletion_error = self.last_error
 
-                    pending = list_pending_hindsight_operations(db_path=self.db_path)
+                    pending = (
+                        list_pending_hindsight_operations(db_path=self.db_path)
+                        if hindsight
+                        else []
+                    )
                     checks = await self._gather_limited(
                         [self.check_hindsight_operation(n) for n in pending]
                     )
                     stats["hindsight_completed"] = sum(
                         r["state"] == "completed" for r in checks
                     )
-                    if verify:
+                    if verify and hindsight:
                         await self._verify_hindsight_documents(concepts, stats)
                         await self._find_hindsight_orphans(concepts, stats)
 
@@ -1072,6 +1136,8 @@ class BridgeLayer:
                                 self.sync_concept_to_hindsight(c, body)
                                 for c, body in zip(concepts, bodies, strict=True)
                             ]
+                            if hindsight
+                            else []
                         ),
                     )
                     stats["mnemosyne_success"] = mnemosyne_ok

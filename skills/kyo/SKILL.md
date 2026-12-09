@@ -40,6 +40,10 @@ current task needs. Never store secrets, credentials or tokens.
 Kyo is for durable, cross-project knowledge. Notes about how to work with
 the user within one project can stay in the client's own memory, but
 anything another project, host or agent would benefit from belongs in Kyo.
+If the session was told that Kyo replaces the client's memory (Kyo's
+SessionStart hook says so), keep everything there instead of in memory
+files, tagged with the project's name; the `user`, `feedback`, `project`
+and `reference` types match Claude Code's memory types.
 
 ## Searching
 
@@ -67,7 +71,8 @@ sources, stale_after, ...)`:
   own. Search results show it first.
 - **concept_type**: the folder it goes in. In use: `concept` (the
   default), `lesson`, `pattern`, `incident`, `troubleshooting`, `fact`,
-  `analysis`, `system`.
+  `analysis`, `system`, and, for memories, `user`, `feedback`, `project`,
+  `reference`.
 - **body**: markdown with the detail: what, why, how it was verified, and
   dates as absolute dates.
 - **sources**: where it came from, each `{"resource": ...}`: a file path,
@@ -110,8 +115,10 @@ work as reviewed.
 
 ## Hindsight and Mnemosyne (optional)
 
-When configured, Kyo syncs concepts to Hindsight (semantic recall) and
-Mnemosyne (spaced repetition). `mcp__kyo__recall_from_hindsight(query)`
+Kyo is complete without them. Hindsight is on only when
+`HINDSIGHT_API_BASE_URL` is set; otherwise its tools aren't offered, so
+don't look for them. When configured, Kyo syncs concepts to Hindsight
+(semantic recall) and Mnemosyne (spaced repetition). `mcp__kyo__recall_from_hindsight(query)`
 searches by meaning when full-text search finds nothing. It recalls only
 current knowledge; pass `current_only=False` to include deprecated nodes,
 such as when asked what was believed before something changed.

@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.3 (2026-12-09)
+
+### Changed
+
+- **Hindsight is opt-in.** It is used only when `HINDSIGHT_API_BASE_URL`
+  is set; it no longer defaults to `http://localhost:8888`. If you relied on
+  that default, set the variable. Without Hindsight:
+  - the MCP server doesn't offer the Hindsight tools (`sync_to_hindsight`,
+    `check_hindsight_sync_status`, `recall_from_hindsight`,
+    `materialize_from_hindsight`, `trigger_reflection`,
+    `trigger_consolidation`), which could only fail;
+  - `sync_all` syncs Mnemosyne and reports Hindsight as not configured,
+    rather than failing on every node;
+  - a CLI call to a Hindsight command says it isn't configured.
+- **Deleting a node contacts Hindsight only if the node was synced there.**
+  A node that never reached Hindsight is deleted even when Hindsight is
+  off or unreachable; before, the delete failed and kept the node unless
+  `local_only` was passed. A node that was synced while
+  `HINDSIGHT_API_BASE_URL` is now unset is still refused, since its
+  memories can't be removed. Tombstones now record whether the node
+  reached Hindsight (index schema v8).
+- The bundle-mismatch error says what to do: when the configured folder is
+  missing or empty, it names the bundle's real place (an out-of-date
+  `KYO_BUNDLE_DIR`); otherwise it suggests `kyo-cli move_bundle`. A refresh
+  refused this way no longer creates an empty folder at the configured
+  path.
+
+### Added
+
+- `kyo-cli move_bundle <new_dir>` moves the bundle to a new folder, or
+  adopts one you already moved or copied there. The index and sync state
+  are kept. A folder holding less than half of the catalogue's concept
+  files is refused.
+- `kyo-cli import_claude_memory` imports Claude Code's memory files
+  (`~/.claude/projects/*/memory/`) as concepts of their memory type,
+  tagged `claude-memory` and with the project's name, with `[[name]]`
+  references as links. The files are only read. Running it again skips
+  memories already imported, and identical copies of one memory (a memory
+  folder shared between machines) are imported once.
+- `kyo-cli hook session-start`, a Claude Code SessionStart hook. It adds a
+  note on using Kyo and the current concepts about the session's project.
+  With `--replace-memory`, the note tells Claude to keep its memory in Kyo
+  instead of memory files. It never fails a session.
+
 ## 0.3.2 (2026-12-08)
 
 ### Added

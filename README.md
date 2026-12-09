@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -28,8 +28,12 @@ Kyo (経) is an MCP server whose catalogue is a folder of
 frontmatter, one file per concept. Agents create, link, search and review
 knowledge through MCP tools. You can read, edit, diff and sync the same
 files with any editor, git or a sync tool. Kyo keeps a SQLite index of
-them for full-text search and graph queries, and can sync them to
-[Hindsight](#hindsight) for semantic recall and to Mnemosyne for spaced
+them for full-text search and graph queries.
+
+That is all Kyo needs: no database server, no embedding service, no other
+process. It can stand in for an agent's own memory, such as
+[Claude Code's](#claude-code). If you run [Hindsight](#hindsight), Kyo can
+also sync to it for semantic recall, and to Mnemosyne for spaced
 repetition.
 
 ## Why Kyo
@@ -113,8 +117,55 @@ when to search Kyo, what is worth recording, and how to write a concept
 well. Copy or link its folder into your client's skills directory, such as
 `~/.claude/skills/kyo` for Claude Code.
 
-Hindsight and Mnemosyne are optional. Without them, every catalogue and
-graph tool works, and only the memory-system tools report an error.
+Nothing else needs to be running. Hindsight is opt-in: until
+`HINDSIGHT_API_BASE_URL` is set, its tools aren't offered, and syncing and
+deleting leave it out (see [Hindsight](#hindsight)).
+
+## Claude Code
+
+Kyo can sit alongside Claude Code's own memory (the files in
+`~/.claude/projects/<project>/memory/`) or replace it. Two pieces help
+with the switch.
+
+**Import what Claude Code already remembers.** Each memory file becomes a
+concept of its memory type (`user`, `feedback`, `project`, `reference`),
+tagged `claude-memory` and with the project's name, and its `[[name]]`
+references become links. The memory files are only read, and running it
+again imports only what is new:
+
+```bash
+kyo-cli import_claude_memory --dry-run      # every project's memory folder
+kyo-cli import_claude_memory                # or name folders: ~/.claude/projects/<p>/memory
+```
+
+**Put Kyo in front of each session** with a SessionStart hook. It adds a
+short note on how to use Kyo and lists the current concepts about the
+project (those tagged with its name, then search matches). With
+`--replace-memory` the note also tells Claude to record memories in Kyo,
+tagged with the project's name, instead of writing memory files. In
+`~/.claude/settings.json`:
+
+```json
+{
+  "env": { "KYO_BUNDLE_DIR": "/home/you/knowledge" },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "kyo-cli hook session-start --replace-memory"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook runs in Claude Code's environment, not the MCP server's, so it
+needs `KYO_BUNDLE_DIR` there too, as above or in your shell profile. It
+never fails a session: if Kyo can't answer, it adds nothing and logs why.
 
 ## A concept
 
@@ -133,7 +184,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.2
+  by: kyo-mcp/0.3.3
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -223,7 +274,8 @@ not as successful results containing error text.
 | `import_okf_bundle`   | Copy any OKF bundle's concepts and assets into the catalogue, byte for byte |
 | `validate_okf_bundle` | Run the specification's validator on a directory                            |
 
-**Memory systems** (optional)
+**Memory systems** (optional; the Hindsight tools are offered only when
+`HINDSIGHT_API_BASE_URL` is set)
 
 | Tool                          | What it does                                                                  |
 | ----------------------------- | ----------------------------------------------------------------------------- |
@@ -255,6 +307,9 @@ export_bundle <dir> [--overwrite]
 import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
+move_bundle <new_dir>
+import_claude_memory [memory_dir ...] [--project NAME] [--dry-run]
+hook session-start [--replace-memory] [--limit N]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]
@@ -305,7 +360,7 @@ a review older than a node's last change no longer counts.
 | `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                |
 | `KYO_DB_PATH`            | The SQLite index file                                                                                                     |
 | `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`) |
-| `HINDSIGHT_API_BASE_URL` | Hindsight API (default: `http://localhost:8888`)                                                                          |
+| `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                     |
 | `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                           |
 | `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                  |
 | `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                    |
@@ -323,7 +378,20 @@ a review older than a node's last change no longer counts.
   `refresh_okf_bundle(allow_mass_removal=True)` or
   `kyo-cli refresh --allow-mass-removal`.
 - **The right bundle.** The index remembers which bundle it was built
-  from, and refuses to refresh from another.
+  from, and refuses to refresh from another, such as a
+  `KYO_BUNDLE_DIR` that is unset or out of date.
+
+### Moving the bundle
+
+`kyo-cli move_bundle <new_dir>` moves the bundle to a new folder and
+points the index at it. The index, its links and its sync state are kept,
+and nothing is re-indexed. If you already moved or copied the folder
+yourself, the same command adopts it, provided it holds at least half of
+the catalogue's concept files, so a wrong folder is never taken for it.
+Then set `KYO_BUNDLE_DIR` to the new folder wherever Kyo runs and restart
+running servers. Until you do, they refuse to start and name the new
+folder.
+
 - **A file mid-edit is kept.** A concept that stops parsing keeps its last
   indexed version until it parses again.
 - **Loopback by default.** The HTTP transports have no authentication, so
@@ -332,8 +400,9 @@ a review older than a node's last change no longer counts.
 
 ## Hindsight
 
-Run [Hindsight](https://github.com/hindsightai/hindsight) however suits
-you, and point Kyo at it:
+Hindsight is an optional add-on: Kyo works fully without it. To use it, run
+[Hindsight](https://github.com/hindsightai/hindsight) however suits you,
+and point Kyo at it. Setting `HINDSIGHT_API_BASE_URL` is what turns it on:
 
 ```bash
 export HINDSIGHT_API_BASE_URL=http://your-hindsight-host:8888
@@ -349,6 +418,11 @@ memories of nodes deleted outside Kyo are removed on the next full sync.
 any that is missing or out of date, and reports documents in the bank that
 no node owns, such as memories synced before Kyo sent node ids. It leaves
 those in place, since the bank may hold memories Kyo didn't write.
+
+Deleting a node contacts Hindsight only if the node was synced there. If
+it was, and `HINDSIGHT_API_BASE_URL` is no longer set, the delete is
+refused, since its memories can't be removed, unless you pass `local_only`
+(`--local-only`).
 
 ## Running as a service
 
@@ -380,6 +454,7 @@ pkg/kyo_mcp/
   lint.py           the curation report
   upgrade.py        v0.2 to v0.3 migration
   bridge.py         Hindsight and Mnemosyne
+  claude_code.py    Claude Code memory import and SessionStart hook
   ontology.py       SKOS and Dublin Core, Turtle export
   vendor/           the OKF validator, unmodified
 docs/

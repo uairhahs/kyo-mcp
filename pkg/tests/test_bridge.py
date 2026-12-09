@@ -400,11 +400,73 @@ class TestMnemosyneMemoryTracking:
 class TestDeleteFromMemorySystems:
     @pytest.fixture(autouse=True)
     def node(self):
-        from kyo_mcp.database import create_concept
+        from kyo_mcp.database import create_concept, set_sync_hash
 
         create_concept(
             {"id": "n1", "type": "concept", "title": "T", "description": "D"}
         )
+        set_sync_hash("n1", "hindsight", "synced-hash")
+
+    @pytest.mark.asyncio
+    async def test_never_synced_node_does_not_contact_hindsight(self):
+        from kyo_mcp.database import create_concept
+
+        create_concept({"id": "n2", "type": "concept", "title": "Local"})
+        bridge = BridgeLayer()
+        with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request:
+            result = await bridge.delete_concept_from_memory_systems("n2")
+        request.assert_not_called()
+        assert result == {"hindsight": "not_synced", "mnemosyne": "untracked"}
+        assert bridge.last_error is None
+
+    @pytest.mark.asyncio
+    async def test_synced_node_without_hindsight_configured_is_an_error(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+        bridge = BridgeLayer()
+        with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request:
+            result = await bridge.delete_concept_from_memory_systems("n1")
+        request.assert_not_called()
+        assert result["hindsight"] == "error"
+        assert "HINDSIGHT_API_BASE_URL" in bridge.last_error
+
+    @pytest.mark.asyncio
+    async def test_old_tombstone_without_hindsight_configured_is_skipped(
+        self, monkeypatch
+    ):
+        """A tombstone from before Kyo recorded whether Hindsight held the
+        node: with Hindsight off there is nowhere to look, so it clears."""
+        from kyo_mcp.database import delete_concept, get_connection
+
+        delete_concept("n1", tombstone=True)
+        with get_connection() as conn:
+            conn.execute("UPDATE pending_deletions SET hindsight_synced = NULL")
+        monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+        bridge = BridgeLayer()
+        result = await bridge.delete_concept_from_memory_systems("n1")
+        assert result["hindsight"] == "not_configured"
+        assert bridge.last_error is None
+
+    @pytest.mark.asyncio
+    async def test_tombstone_records_whether_hindsight_held_the_node(self):
+        from kyo_mcp.database import (
+            create_concept,
+            delete_concept,
+            get_pending_deletion,
+            holds_hindsight_copy,
+            set_sync_hash,
+        )
+
+        create_concept({"id": "n2", "type": "concept", "title": "Local"})
+        set_sync_hash("n2", "mnemosyne", "m-hash")
+        delete_concept("n1", tombstone=True)
+        delete_concept("n2", tombstone=True)
+        assert get_pending_deletion("n1")["hindsight_synced"] == 1
+        assert get_pending_deletion("n2")["hindsight_synced"] == 0
+        assert holds_hindsight_copy("n1") is True
+        assert holds_hindsight_copy("n2") is False
+        assert holds_hindsight_copy("never-existed") is False
 
     @pytest.mark.asyncio
     async def test_cancels_pending_retain_then_deletes_document(self, monkeypatch):
@@ -1032,3 +1094,41 @@ class TestReflectTimeout:
     def test_invalid_values_fall_back_to_default(self, monkeypatch, raw):
         monkeypatch.setenv("KYO_REFLECT_TIMEOUT", raw)
         assert reflect_timeout() == DEFAULT_REFLECT_TIMEOUT
+
+
+class TestWithoutHindsight:
+    """Hindsight is opt-in: with no HINDSIGHT_API_BASE_URL, Kyo makes no
+    Hindsight request and says so plainly where one is asked for."""
+
+    @pytest.fixture(autouse=True)
+    def no_hindsight(self, monkeypatch):
+        monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+
+    def test_bridge_has_no_url(self):
+        bridge = BridgeLayer()
+        assert bridge.hindsight_url is None
+        assert not bridge.hindsight_enabled
+
+    @pytest.mark.asyncio
+    async def test_recall_says_hindsight_is_not_configured(self):
+        bridge = BridgeLayer()
+        with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request:
+            await bridge.recall_from_hindsight("anything")
+        request.assert_not_called()
+        assert "HINDSIGHT_API_BASE_URL" in bridge.last_error
+
+    @pytest.mark.asyncio
+    async def test_sync_all_syncs_mnemosyne_and_skips_hindsight(self, monkeypatch):
+        from kyo_mcp.database import create_concept
+
+        create_concept({"id": "n1", "type": "concept", "title": "T"})
+        mnemosyne = _fake_mnemosyne(monkeypatch)
+        bridge = BridgeLayer()
+        with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request:
+            stats = await bridge.sync_all_concepts(verify=True)
+        request.assert_not_called()
+        assert bridge.last_error is None
+        assert stats["hindsight"] == "not_configured"
+        assert stats["mnemosyne_success"] == 1
+        assert stats["hindsight_success"] == 0
+        mnemosyne.remember.assert_called_once()

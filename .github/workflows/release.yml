@@ -1,21 +1,68 @@
 name: Release
 
-# Publishing a GitHub release tagged vX.Y.Z builds Kyo and uploads it to
-# PyPI with trusted publishing (no API token is stored in the repository).
+# A push to main whose pkg/pyproject.toml version has no vX.Y.Z tag yet
+# releases it: test and build, publish to PyPI with trusted publishing (no
+# API token is stored in the repository), then create the vX.Y.Z tag and
+# its GitHub release, with that version's CHANGELOG.md section as the
+# notes. To release, merge a pull request that bumps the version and adds
+# a dated `## X.Y.Z (YYYY-MM-DD)` section to CHANGELOG.md.
+#
+# PyPI's trusted publisher names this file (release.yml) and the `pypi`
+# environment: keep both names.
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    name: Check for a new version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.tag.outputs.release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the package version
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pkg/pyproject.toml", "rb"))["project"]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Release only if its tag doesn't exist
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --silent 2>/dev/null; then
+            echo "v$VERSION is already tagged: nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build and test
+    needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: pkg
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,13 +72,23 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Check the tag matches the package version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
+      - name: Check the package version matches the module version
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Release tag $TAG does not match pyproject.toml version $version (expected v$version)"
+          module=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' kyo_mcp/__init__.py)
+          if [ "$module" != "$VERSION" ]; then
+            echo "::error::kyo_mcp/__init__.py says $module, pyproject.toml says $VERSION"
+            exit 1
+          fi
+
+      - name: Extract the release notes from CHANGELOG.md
+        run: |
+          # The `## X.Y.Z (date)` section, up to the next `## ` heading.
+          awk -v v="$VERSION" '
+            $0 ~ "^## " { if (found) exit; if (index($0, "## " v " (") == 1) { found = 1; next } }
+            found { print }
+          ' ../CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+          if ! grep -q "^## $VERSION ([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\})$" ../CHANGELOG.md || [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md has no dated '## $VERSION (YYYY-MM-DD)' section"
             exit 1
           fi
 
@@ -46,11 +103,21 @@ jobs:
       - name: Build sdist and wheel
         run: uv build
 
+      - name: Check the wheel installs and runs
+        run: uv run --isolated --no-project --with dist/*.whl kyo-cli --help
+
       - name: Upload distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: pkg/dist/
+          if-no-files-found: error
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: pkg/release-notes.md
           if-no-files-found: error
 
   publish:
@@ -69,5 +136,38 @@ jobs:
           name: dist
           path: dist/
 
+      # skip-existing: a re-run after a failed tagging step finds the
+      # files already on PyPI, and goes on to tag.
       - name: Publish
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  tag:
+    name: Tag and create the GitHub release
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the tag and the release
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Kyo $VERSION" \
+            --notes-file release-notes.md

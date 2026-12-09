@@ -54,3 +54,24 @@ def test_tool_docstrings_are_literal():
 
     for name in READ_ONLY | DESTRUCTIVE:
         assert inspect.getdoc(getattr(mcp_server, name)), name
+
+
+def test_hindsight_tools_are_dropped_without_hindsight(monkeypatch):
+    """Without HINDSIGHT_API_BASE_URL the server doesn't offer tools that
+    can only fail; the catalogue and Mnemosyne tools stay."""
+    from kyo_mcp import mcp_server
+
+    tools = mcp_server.mcp._tool_manager._tools
+    monkeypatch.setattr(mcp_server.mcp._tool_manager, "_tools", dict(tools))
+    monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+    assert mcp_server.drop_unconfigured_tools() == list(mcp_server.HINDSIGHT_TOOLS)
+    names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+    assert not names & set(mcp_server.HINDSIGHT_TOOLS)
+    assert {"search_knowledge", "delete_kyo_node", "sync_to_mnemosyne"} <= names
+    assert "sync_all_to_memory_systems" in names
+
+
+def test_hindsight_tools_stay_with_hindsight():
+    from kyo_mcp import mcp_server
+
+    assert mcp_server.drop_unconfigured_tools() == []

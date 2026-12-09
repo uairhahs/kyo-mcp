@@ -21,6 +21,10 @@ def setup_test_env(tmp_path, monkeypatch):
     # The store's bundle defaults to tmp_path/bundle, next to the test db;
     # never let a real KYO_BUNDLE_DIR leak into a test.
     monkeypatch.delenv("KYO_BUNDLE_DIR", raising=False)
+    # Hindsight is opt-in. Most bridge tests mock its requests and need it
+    # on; a real URL from the shell must never reach a test. Tests of the
+    # Hindsight-less setup delete this.
+    monkeypatch.setenv("HINDSIGHT_API_BASE_URL", "http://hindsight.test:8888")
     monkeypatch.setenv("KYO_DB_PATH", str(tmp_path / "test_kyo_catalog.db"))
     yield tmp_path
     db_mod.close_connections()

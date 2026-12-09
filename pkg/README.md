@@ -5,9 +5,10 @@ An MCP server that keeps a knowledge graph as an
 (OKF) v0.3 bundle: a folder of markdown files with YAML frontmatter, one
 per concept. Agents create, link, search and review knowledge through MCP
 tools; you can edit the same files with any editor, git or sync tool.
-SQLite indexes them for full-text search and graph queries, and Kyo can
-sync them to Hindsight (semantic recall) and Mnemosyne (spaced
-repetition).
+SQLite indexes them for full-text search and graph queries. Kyo needs
+nothing else running; if you run Hindsight, it can also sync to it for
+semantic recall, and to Mnemosyne for spaced repetition. It can stand in
+for Claude Code's own memory, with an importer and a SessionStart hook.
 
 ```bash
 export KYO_BUNDLE_DIR=~/knowledge

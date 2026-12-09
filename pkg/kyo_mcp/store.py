@@ -29,6 +29,7 @@ Safety rules:
 import contextlib
 import hashlib
 import os
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -377,15 +378,99 @@ def _check_bundle_root(root: Path, db_path: Optional[Path]) -> None:
         return
     recorded = record.read_text(encoding="utf-8").strip()
     if recorded and recorded != str(root):
+        if root.is_dir() and any(root.iterdir()):
+            hint = (
+                "set KYO_BUNDLE_DIR back to it, or, if you moved the bundle "
+                f"here, run `kyo-cli move_bundle {root}`"
+            )
+        else:
+            hint = (
+                f"{root} is missing or empty, so KYO_BUNDLE_DIR is probably out "
+                f"of date: set it to {recorded}"
+            )
         raise BundleMismatchError(
-            f"this index was built from the bundle {recorded}, not {root}; "
-            "set KYO_BUNDLE_DIR to that bundle, or delete "
-            f"{record} to rebuild the index from {root}"
+            f"this index was built from the bundle {recorded}, not {root}; {hint}"
         )
 
 
 class BundleMismatchError(RuntimeError):
     """The bundle directory looks like a different store than the index's."""
+
+
+class BundleMoveError(RuntimeError):
+    """move_bundle refused: the target isn't free, or isn't this bundle."""
+
+
+def move_bundle(
+    new_dir: "str | Path", db_path: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Point the index at a new bundle location, moving the folder if it
+    hasn't been moved yet. The index keeps its rows, links and sync state:
+    concept paths are relative to the bundle, so nothing is re-indexed.
+
+    - The bundle is still at its old place and `new_dir` is missing or
+      empty: the folder is moved there (across file systems too).
+    - `new_dir` already holds the bundle (moved or copied by hand): it is
+      adopted, provided it holds at least half of the indexed concept
+      files, so a wrong or empty folder is never taken for the catalogue.
+      A copy left at the old place is not touched.
+
+    The old place is the one the index recorded (or the configured bundle,
+    for an index with no record yet), so this works whatever
+    KYO_BUNDLE_DIR says. Afterwards, KYO_BUNDLE_DIR must name `new_dir`
+    wherever Kyo runs.
+    """
+    with locked(db_path):
+        target = Path(new_dir).expanduser().resolve()
+        record = _root_record(db_path)
+        recorded = record.read_text(encoding="utf-8").strip() if record.exists() else ""
+        source = Path(recorded) if recorded else bundle_dir(db_path)
+        report: Dict[str, Any] = {"from": str(source), "to": str(target)}
+        if target == source:
+            return {**report, "action": "unchanged"}
+        filed = {
+            r["bundle_path"]
+            for r in db.query_catalog(db_path=db_path)
+            if r.get("file_stamp") and r.get("bundle_path")
+        }
+
+        def has_files(root: Path) -> bool:
+            return root.is_dir() and any(root.iterdir())
+
+        if has_files(target):
+            found = filed & {path for _, path in concept_files(target)}
+            if len(found) * 2 < len(filed):
+                raise BundleMoveError(
+                    f"{target} holds {len(found)} of the catalogue's {len(filed)} "
+                    "concept files, so it doesn't look like this bundle; nothing "
+                    "was changed. Give an empty or missing folder to move the "
+                    f"bundle from {source} there."
+                )
+            report.update(action="adopted", concepts=len(found))
+            if has_files(source):
+                report["note"] = (
+                    f"{source} was left in place; remove it once you no longer need it"
+                )
+        elif has_files(source):
+            if target.is_relative_to(source):
+                raise BundleMoveError(f"can't move the bundle {source} into itself")
+            if target.exists():
+                target.rmdir()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            report.update(action="moved", concepts=len(filed))
+        else:
+            raise BundleMoveError(
+                f"there is no bundle to move: {source} and {target} are both "
+                "missing or empty"
+            )
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f"{target}\n", encoding="utf-8")
+        report["next"] = (
+            f"Set KYO_BUNDLE_DIR={target} wherever Kyo runs (MCP client "
+            "configs, shell profiles, services), then restart running servers."
+        )
+        return report
 
 
 class MassRemovalError(RuntimeError):
@@ -430,8 +515,8 @@ def refresh(
     files are gone (see _check_removals), unless allow_mass_removal."""
     with locked(db_path):
         root = bundle_dir(db_path)
-        root.mkdir(parents=True, exist_ok=True)
         _check_bundle_root(root, db_path)
+        root.mkdir(parents=True, exist_ok=True)
         report: Dict[str, Any] = {
             "bundle": str(root),
             "written": 0,
@@ -785,6 +870,7 @@ def read_concept_file(concept_id: str, db_path: Optional[Path] = None) -> Option
 
 __all__ = [
     "BundleMismatchError",
+    "BundleMoveError",
     "MassRemovalError",
     "locked",
     "bundle_dir",
