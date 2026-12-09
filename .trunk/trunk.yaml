@@ -41,9 +41,20 @@ lint:
         - docs/LICENSE.open-knowledge-format
         - pkg/kyo_mcp/vendor/okf_validate.py
         - pkg/tests/fixtures/okf/**
+# Before a push, check what is being pushed and run the tests: what a pull
+# request needs (CONTRIBUTING.md). `git push --no-verify` skips both.
 actions:
+  definitions:
+    - id: pytest-pre-push
+      display_name: Tests before push
+      description: Run the test suite and the smoke test before a push
+      run: bash -c "cd pkg && uv run pytest -q && uv run python scripts/smoke_test.py"
+      triggers:
+        - git_hooks: [pre-push]
+  enabled:
+    - trunk-check-pre-push
+    - pytest-pre-push
   disabled:
     - trunk-announce
-    - trunk-check-pre-push
     - trunk-fmt-pre-commit
     - trunk-upgrade-available

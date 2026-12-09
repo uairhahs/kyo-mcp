@@ -29,17 +29,27 @@ trunk check
 trunk fmt
 ```
 
+`trunk git-hooks sync` installs a pre-push hook that runs `trunk check` on
+what you push, the test suite and the smoke test: the same checks CI runs
+on a pull request.
+
 ## What a pull request needs
 
 - One focused change, with a clear description of what it does and why.
 - Tests that fail without the change and pass with it, for a bug fix or a
   new behaviour.
 - `uv run pytest` and `trunk check` passing locally.
+- A **How to verify** section: the commands, or a short transcript, that
+  show the change working, so a reviewer can see it for themselves.
 - A line in `CHANGELOG.md` under **Unreleased** if users will notice the
   change.
 
-CI runs the tests on Python 3.13 and 3.14, builds the package and runs
-Trunk on every pull request.
+CI runs the tests on Python 3.13 and 3.14, builds the package, runs an
+end-to-end smoke test against the built package and runs Trunk on every
+pull request, the owner's included. The smoke test
+(`cd pkg && uv run python scripts/smoke_test.py`) uses Kyo as a person and
+an agent would, in a throwaway home directory with a stand-in Hindsight;
+if your change adds a user-facing path, add a step for it there.
 
 ## AI-assisted contributions
 
@@ -52,14 +62,8 @@ following:
 2. **Validate it carefully.** Read and understand every line you submit.
    You are responsible for the change, not the tool. Be ready to explain
    any part of it in review.
-3. **Test it locally.** Run the full test suite and `trunk check` on your
-   machine, and add tests that cover the new or changed behaviour.
-4. **Trial it for a week.** Use your branch as your everyday Kyo for at
-   least seven days against a real catalogue, with whatever memory
-   systems you normally sync to, and note any problems you hit. Describe
-   how you trialled it in the pull request.
-5. **Re-run the tests at the end of the trial.** Rebase on the latest
-   `main` and confirm the tests still pass before asking for review.
+
+Otherwise it needs what every pull request needs, above.
 
 A pull request that doesn't meet these may be closed, with no judgement on
 the idea itself; you are welcome to reopen it once it does.

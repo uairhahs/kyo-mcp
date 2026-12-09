@@ -68,6 +68,12 @@ jobs:
       - name: Check the wheel installs and runs
         run: uv run --isolated --no-project --with dist/*.whl kyo-cli --help
 
+      # Use the installed package as a person and an agent would: index a
+      # sample catalogue, drive the MCP server over stdio, sync to a
+      # stand-in Hindsight, import Claude Code memory, run the hook.
+      - name: End-to-end smoke test (the built wheel)
+        run: uv run --isolated --no-project --with dist/*.whl python scripts/smoke_test.py
+
   lint:
     name: Trunk check
     runs-on: ubuntu-latest
