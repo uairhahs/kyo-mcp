@@ -167,6 +167,23 @@ def _migrate_v7(cursor: sqlite3.Cursor) -> None:
     """)
 
 
+def _migrate_v8(cursor: sqlite3.Cursor) -> None:
+    """Whether a tombstoned concept was ever sent to Hindsight, so deleting
+    it contacts Hindsight only when there is something there to remove.
+    NULL, for tombstones from before this column, means unknown."""
+    cursor.execute("ALTER TABLE pending_deletions ADD COLUMN hindsight_synced INTEGER")
+
+
+# Hindsight state of a row: any of these set means Hindsight holds (or may
+# hold, for an operation that failed part way) a document for the node.
+_HINDSIGHT_STATE_COLUMNS = (
+    "hindsight_synced_hash",
+    "hindsight_operation_id",
+    "hindsight_pending_hash",
+    "hindsight_failed_operation_id",
+)
+
+
 # Append-only: each entry upgrades the schema from version i to i + 1, and
 # PRAGMA user_version records how many have been applied.
 MIGRATIONS: List[Callable[[sqlite3.Cursor], None]] = [
@@ -177,6 +194,7 @@ MIGRATIONS: List[Callable[[sqlite3.Cursor], None]] = [
     _migrate_v5,
     _migrate_v6,
     _migrate_v7,
+    _migrate_v8,
 ]
 
 
@@ -394,19 +412,20 @@ def delete_concept(
         if tombstone:
             row = connection.execute(
                 "SELECT mnemosyne_memory_id, mnemosyne_synced_hash, "
-                "hindsight_operation_id, hindsight_synced_hash, "
-                "hindsight_pending_hash FROM knowledge_concepts WHERE id = ?",
+                + ", ".join(_HINDSIGHT_STATE_COLUMNS)
+                + " FROM knowledge_concepts WHERE id = ?",
                 (concept_id,),
             ).fetchone()
             if row is not None and any(row):
                 connection.execute(
                     "INSERT OR REPLACE INTO pending_deletions "
-                    "(node_id, mnemosyne_memory_id, hindsight_operation_id) "
-                    "VALUES (?, ?, ?)",
+                    "(node_id, mnemosyne_memory_id, hindsight_operation_id, "
+                    "hindsight_synced) VALUES (?, ?, ?, ?)",
                     (
                         concept_id,
                         row["mnemosyne_memory_id"],
                         row["hindsight_operation_id"],
+                        int(any(row[c] for c in _HINDSIGHT_STATE_COLUMNS)),
                     ),
                 )
         connection.execute(
@@ -438,6 +457,29 @@ def get_pending_deletion(
         .fetchone()
     )
     return dict(row) if row else None
+
+
+def holds_hindsight_copy(
+    node_id: str, db_path: Optional[Path] = None
+) -> Optional[bool]:
+    """Whether Hindsight may hold a document for this node: True if the
+    node (or its tombstone) records a sync, False if it never reached
+    Hindsight, None if unknown (a tombstone from before Kyo recorded it)."""
+    conn = get_connection(db_path)
+    row = conn.execute(
+        "SELECT "
+        + ", ".join(_HINDSIGHT_STATE_COLUMNS)  # nosec B608
+        + " FROM knowledge_concepts WHERE id = ?",
+        (node_id,),
+    ).fetchone()
+    if row is not None:
+        return any(row)
+    tombstone = conn.execute(
+        "SELECT hindsight_synced FROM pending_deletions WHERE node_id = ?", (node_id,)
+    ).fetchone()
+    if tombstone is None:
+        return False
+    return None if tombstone[0] is None else bool(tombstone[0])
 
 
 def clear_pending_deletion(node_id: str, db_path: Optional[Path] = None) -> bool:

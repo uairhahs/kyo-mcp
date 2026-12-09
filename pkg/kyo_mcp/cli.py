@@ -26,6 +26,9 @@ Commands:
     import_bundle <bundle_dir>
     validate_bundle <bundle_dir> [--strict]
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
+    move_bundle <new_dir>
+    import_claude_memory [memory_dir ...] [--project NAME] [--dry-run]
+    hook session-start [--replace-memory] [--limit N]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
 and exit with status 1.
@@ -272,6 +275,41 @@ def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
         return report
 
 
+def cmd_move_bundle(args: argparse.Namespace) -> Any:
+    """Move the catalogue's bundle to a new folder, or adopt one already
+    moved there, keeping the index and its sync state."""
+    return store.move_bundle(args.new_dir)
+
+
+def cmd_import_claude_memory(args: argparse.Namespace) -> Any:
+    """Import Claude Code memory folders (default: every project's under
+    ~/.claude/projects) as concepts."""
+    from kyo_mcp.claude_code import import_memory
+
+    if args.project and len(args.memory_dir) != 1:
+        raise CommandError("--project needs exactly one memory_dir")
+    return import_memory(args.memory_dir, project=args.project, dry_run=args.dry_run)
+
+
+def run_hook(args: argparse.Namespace) -> int:
+    """A Claude Code hook. It reads the hook's JSON on stdin and prints
+    JSON for Claude Code. It never fails the session: on any error it
+    prints nothing, and the reason goes to stderr, with exit status 0."""
+    from kyo_mcp.claude_code import session_start_hook
+
+    try:
+        store.refresh()
+        stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+        print(
+            session_start_hook(
+                stdin, replace_memory=args.replace_memory, limit=args.limit
+            )
+        )
+    except Exception as e:
+        print(f"kyo hook: {e}", file=sys.stderr)
+    return 0
+
+
 def cmd_export_bundle(args: argparse.Namespace) -> Any:
     """Export the catalogue as an OKF v0.3 bundle."""
     from kyo_mcp.bundle import export_bundle
@@ -444,6 +482,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_upgrade_bundle)
 
+    p = subparsers.add_parser(
+        "move_bundle",
+        help="Move the bundle to a new folder, or adopt one you already moved",
+    )
+    p.add_argument("new_dir", help="Where the bundle goes (or now is)")
+    p.set_defaults(func=cmd_move_bundle)
+
+    p = subparsers.add_parser(
+        "import_claude_memory",
+        help="Import Claude Code memory files as concepts (they are only read)",
+    )
+    p.add_argument(
+        "memory_dir",
+        nargs="*",
+        help="A project's memory folder (default: all under ~/.claude/projects)",
+    )
+    p.add_argument("--project", default=None, help="Project name to tag them with")
+    p.add_argument(
+        "--dry-run", action="store_true", help="Report what would be imported"
+    )
+    p.set_defaults(func=cmd_import_claude_memory)
+
+    p = subparsers.add_parser("hook", help="Claude Code hooks")
+    p.add_argument("event", choices=["session-start"])
+    p.add_argument(
+        "--replace-memory",
+        action="store_true",
+        help="Tell Claude to keep its memory in Kyo instead of memory files",
+    )
+    p.add_argument("--limit", type=int, default=12, help="Concepts listed")
+    p.set_defaults(func=run_hook)
+
     p = subparsers.add_parser("trigger_reflection")
     p.add_argument(
         "query", nargs="*", help="Reflection query (words joined with spaces)"
@@ -455,13 +525,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def run(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.func is run_hook:
+        return run_hook(args)
     try:
         # The bundle is the source of truth: see edits made to it directly.
         # Not for `refresh`, which refreshes and reports itself (a refresh
         # first would leave it reporting a second, no-op pass), nor for
         # `validate_bundle` and `upgrade_bundle`, which read a directory
-        # (upgrading the catalogue's own refreshes once it has written).
-        if args.func not in (cmd_refresh, cmd_validate_bundle, cmd_upgrade_bundle):
+        # (upgrading the catalogue's own refreshes once it has written),
+        # nor for `move_bundle`, which is how a moved bundle, that refresh
+        # refuses, is put right.
+        if args.func not in (
+            cmd_refresh,
+            cmd_validate_bundle,
+            cmd_upgrade_bundle,
+            cmd_move_bundle,
+        ):
             store.refresh()
         result = args.func(args)
         if inspect.isawaitable(result):

@@ -25,7 +25,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
 from kyo_mcp import store
-from kyo_mcp.bridge import BridgeLayer
+from kyo_mcp.bridge import BridgeLayer, hindsight_configured
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
@@ -63,7 +63,7 @@ from pydantic import BaseModel, Field
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
     title="Kyo Knowledge Catalogue",
-    description="OKF v0.3 knowledge graph with Mnemosyne & Hindsight integration",
+    description="OKF v0.3 knowledge graph kept as plain markdown files, with optional Hindsight and Mnemosyne sync",
     version=VERSION,
 )
 
@@ -771,9 +771,14 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
     output = "Sync completed:\n"
     output += f"  Total concepts: {stats['total']}\n"
     output += f"  Synced to Mnemosyne: {stats['mnemosyne_success']}\n"
-    output += f"  Queued or current in Hindsight: {stats['hindsight_success']}\n"
-    output += f"  Hindsight extractions completed since last check: {stats['hindsight_completed']}\n"
-    if verify:
+    if stats.get("hindsight") == "not_configured":
+        output += (
+            "  Hindsight: not configured (HINDSIGHT_API_BASE_URL unset), skipped\n"
+        )
+    else:
+        output += f"  Queued or current in Hindsight: {stats['hindsight_success']}\n"
+        output += f"  Hindsight extractions completed since last check: {stats['hindsight_completed']}\n"
+    if verify and stats.get("hindsight") != "not_configured":
         output += (
             f"  Hindsight documents verified: {stats['hindsight_verified']}, "
             f"missing or another version (resubmitted): {stats['hindsight_stale']}, "
@@ -1006,6 +1011,30 @@ def _is_loopback(host: str) -> bool:
         return False  # any other hostname may resolve off this machine
 
 
+# Tools that only talk to Hindsight. main() leaves them out when Hindsight
+# isn't configured, so a client without it isn't offered tools that can only
+# fail. sync_all_to_memory_systems and sync_to_mnemosyne stay: Mnemosyne is
+# local.
+HINDSIGHT_TOOLS = (
+    "sync_to_hindsight",
+    "check_hindsight_sync_status",
+    "recall_from_hindsight",
+    "materialize_from_hindsight",
+    "trigger_reflection",
+    "trigger_consolidation",
+)
+
+
+def drop_unconfigured_tools() -> List[str]:
+    """Remove the Hindsight tools when Hindsight isn't configured; returns
+    the names removed."""
+    if hindsight_configured():
+        return []
+    for name in HINDSIGHT_TOOLS:
+        mcp.remove_tool(name)
+    return list(HINDSIGHT_TOOLS)
+
+
 def main(argv: Optional[List[str]] = None):
     """Entry point for the Kyo MCP service."""
     import argparse
@@ -1051,6 +1080,11 @@ def main(argv: Optional[List[str]] = None):
         log.warning(
             f"Serving on {args.host}:{args.port} with no authentication: "
             "anyone who can reach it can use every tool."
+        )
+    if drop_unconfigured_tools():
+        log.info(
+            "Hindsight isn't configured (HINDSIGHT_API_BASE_URL unset): "
+            "its tools are not offered"
         )
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     if args.transport == "stdio":
