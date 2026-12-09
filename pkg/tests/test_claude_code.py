@@ -2,15 +2,17 @@
 Code's memory folders, and the SessionStart hook."""
 
 import json
+import os
+import re
 
 import pytest
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.claude_code import (
     import_memory,
-    project_name,
     session_context,
     session_start_hook,
+    slug_tag,
 )
 from kyo_mcp.cli import run as cli_run
 
@@ -44,16 +46,143 @@ def memory(tmp_path):
     return folder
 
 
-def test_project_name_falls_back_to_the_last_segment():
-    assert project_name("-nowhere-at-all-myproj") == "myproj"
-    assert project_name("d--Projects-MosaicShell") == "MosaicShell"
-
-
-def test_project_name_decodes_an_existing_directory(tmp_path):
+def test_slug_tag_decodes_an_existing_directory(tmp_path):
     project = tmp_path / "my-app.v2"
     project.mkdir()
-    slug = str(project).replace("/", "-").replace(".", "-").replace("_", "-")
-    assert project_name(slug) == "my-app.v2"
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project))
+    assert slug_tag(slug) == "my-app-v2"
+
+
+def test_slug_tag_is_the_path_below_projects():
+    assert slug_tag("d--Projects-Acme-web-app") == ("acme-web-app")
+    assert slug_tag("-nowhere-at-all-myproj") == "myproj"
+    assert slug_tag("d--Projects-MosaicShell") == "mosaicshell"
+    # The first `Projects` segment: one inside the path is part of it.
+    assert slug_tag("d--Projects-acme-projects-site") == "acme-projects-site"
+
+
+def test_import_tags_a_nested_project_with_its_path(tmp_path, monkeypatch):
+    projects = tmp_path / "Projects"
+    monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
+    project = projects / "acme" / "api"
+    project.mkdir(parents=True)
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project))
+    folder = tmp_path / "claude" / slug / "memory"
+    folder.mkdir(parents=True)
+    memory_file(folder, "one", "One", "Body.")
+    report = import_memory([folder])
+    assert report["projects"][str(folder)]["project"] == "acme-api"
+    assert db.query_catalog()[0]["tags"] == ["claude-memory", "acme-api"]
+
+
+@pytest.mark.asyncio
+async def test_cli_projects_dir_sets_the_tag_for_one_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("KYO_PROJECTS_DIR", raising=False)
+    work = tmp_path / "work"
+    project = work / "Acme" / "api"
+    project.mkdir(parents=True)
+    folder = tmp_path / "claude" / re.sub(r"[^A-Za-z0-9]", "-", str(project)) / "memory"
+    folder.mkdir(parents=True)
+    memory_file(folder, "one", "One", "Body.")
+    code = await cli_run(
+        ["import_claude_memory", str(folder), "--projects-dir", str(work)]
+    )
+    assert code == 0
+    assert db.query_catalog()[0]["tags"] == ["claude-memory", "acme-api"]
+    assert "KYO_PROJECTS_DIR" not in os.environ
+
+
+def test_slug_from_another_machine_uses_the_projects_dir_path(tmp_path):
+    slug = "-srv-code-Acme-api"  # /srv/code does not exist here
+    assert slug_tag(slug, ["/srv/code"]) == "acme-api"
+    assert slug_tag(slug) == "api"
+
+
+def test_hook_projects_dir_matches_the_import(tmp_path):
+    work = tmp_path / "work"
+    project = work / "Acme" / "api"
+    (project / ".git").mkdir(parents=True)
+    folder = tmp_path / "claude" / re.sub(r"[^A-Za-z0-9]", "-", str(project)) / "memory"
+    folder.mkdir(parents=True)
+    memory_file(folder, "one", "One fact", "Body.")
+    import_memory([folder], projects_dir=[work])
+    stdin = json.dumps({"cwd": str(project)})
+    with_dir = session_start_hook(stdin, projects_dir=[work])
+    assert "One fact" in with_dir and "acme-api" in with_dir
+
+
+def test_hook_still_finds_concepts_tagged_with_the_bare_name(tmp_path, monkeypatch):
+    projects = tmp_path / "Projects"
+    monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
+    cwd = projects / "acme" / "api"
+    (cwd / ".git").mkdir(parents=True)
+    concept("kyo-old", "Tagged before path tags", ["claude-memory", "api"])
+    concept("kyo-new", "Path tagged", ["acme-api"])
+    text = session_context(cwd)
+    assert text.index("Path tagged") < text.index("Tagged before path tags")
+
+
+def test_global_preferences_are_capped_global_first(tmp_path):
+    for n in range(20):
+        concept(f"kyo-u{n}", f"User fact {n}", ["claude-memory"], "user")
+    concept("kyo-g", "Global rule", ["global"], "feedback")
+    cwd = tmp_path / "myproj"
+    (cwd / ".git").mkdir(parents=True)
+    text = session_context(cwd)
+    section = text.split("global preferences")[1].split("\n\n")[0]
+    assert section.count("\n- ") == 16  # 15 listed and the "more" line
+    assert section.index("Global rule") < section.index("User fact")
+    assert "6 more not listed" in section
+
+
+@pytest.mark.asyncio
+async def test_cli_rejects_a_negative_limit(capsys):
+    with pytest.raises(SystemExit):
+        await cli_run(["hook", "session-start", "--limit", "-1"])
+
+
+def concept(cid, title, tags=(), kind="concept"):
+    store.save_concept(
+        {
+            "id": cid,
+            "type": kind,
+            "title": title,
+            "tags": list(tags),
+            "status": "stable",
+        },
+        f"# {title}\n",
+        create=True,
+    )
+
+
+def test_session_context_uses_the_path_tag_parents_and_globals(tmp_path, monkeypatch):
+    projects = tmp_path / "Projects"
+    monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
+    cwd = projects / "acme" / "web-app"
+    (cwd / ".git").mkdir(parents=True)
+    concept("kyo-a", "Platform fact", ["acme-web-app"])
+    concept("kyo-b", "Company fact", ["acme"])
+    concept("kyo-c", "Commit only when asked", ["global"], "feedback")
+    concept("kyo-d", "Who the user is", ["claude-memory", "torii"], "user")
+    concept("kyo-e", "Other project", ["torii"])
+    text = session_context(cwd)
+    assert "`acme-web-app`" in text  # the tag advised
+    globals_at = text.index("global preferences")
+    project_at = text.index("Kyo concepts about acme-web-app")
+    assert globals_at < text.index("Commit only when asked") < project_at
+    assert globals_at < text.index("Who the user is") < project_at
+    assert project_at < text.index("Platform fact") < text.index("Company fact")
+    assert "Other project" not in text
+
+
+def test_session_context_lists_every_tagged_concept_by_default(tmp_path):
+    for n in range(20):
+        concept(f"kyo-{n}", f"Fact {n}", ["myproj"])
+    cwd = tmp_path / "myproj"
+    (cwd / ".git").mkdir(parents=True)
+    assert "(20 listed;" in session_context(cwd)
+    short = session_context(cwd, limit=12)
+    assert "(12 listed; 8 more not listed" in short
 
 
 def test_import_creates_typed_tagged_linked_concepts(memory):
@@ -134,7 +263,7 @@ def test_session_context_lists_project_concepts_first(memory, tmp_path):
     assert "Unrelated" not in text and "myproj old" not in text
     assert "do not write memory files" not in text
     replace = session_context(cwd, replace_memory=True)
-    assert "do not write memory files" in replace and "(myproj)" in replace
+    assert "do not write memory files" in replace and "`myproj`" in replace
 
 
 def test_session_start_hook_prints_additional_context(memory, tmp_path):

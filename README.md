@@ -129,20 +129,28 @@ with the switch.
 
 **Import what Claude Code already remembers.** Each memory file becomes a
 concept of its memory type (`user`, `feedback`, `project`, `reference`),
-tagged `claude-memory` and with the project's name, and its `[[name]]`
+tagged `claude-memory` and with the project's tag (below), and its `[[name]]`
 references become links. The memory files are only read, and running it
 again imports only what is new:
 
 ```bash
 kyo-cli import_claude_memory --dry-run      # every project's memory folder
 kyo-cli import_claude_memory                # or name folders: ~/.claude/projects/<p>/memory
+kyo-cli import_claude_memory --projects-dir ~/work   # projects not under ~/Projects
 ```
 
 **Put Kyo in front of each session** with a SessionStart hook. It adds a
-short note on how to use Kyo and lists the current concepts about the
-project (those tagged with its name, then search matches). With
-`--replace-memory` the note also tells Claude to record memories in Kyo,
-tagged with the project's name, instead of writing memory files. In
+short note on how to use Kyo, the user's global preferences (concepts
+tagged `global`, then those of type `user`, up to 15), and the current
+concepts about the project. A project's tag is its folder's path below
+the projects folder (`~/Projects`, `KYO_PROJECTS_DIR` or `--projects-dir`),
+so `~/Projects/acme/web-app` is `acme-web-app`. The hook lists the
+concepts tagged with it, then those tagged with an enclosing folder's
+(`acme`), then those with the bare folder name, then a few full-text
+matches, up to `--limit` (default 40). With `--replace-memory` the note
+also tells Claude to record memories in Kyo instead of writing memory
+files. Either way it tells Claude to tag what it records with the
+project's tag, and preferences that hold everywhere `global`. In
 `~/.claude/settings.json`:
 
 ```json
@@ -308,8 +316,8 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
-import_claude_memory [memory_dir ...] [--project NAME] [--dry-run]
-hook session-start [--replace-memory] [--limit N]
+import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR] [--dry-run]
+hook session-start [--replace-memory] [--limit N] [--projects-dir DIR]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]
@@ -355,16 +363,17 @@ a review older than a node's last change no longer counts.
 
 ## Configuration
 
-| Variable                 | Purpose                                                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                |
-| `KYO_DB_PATH`            | The SQLite index file                                                                                                     |
-| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`) |
-| `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                     |
-| `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                           |
-| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                  |
-| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                    |
-| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a reflection (default: `1200`); keep it above Hindsight's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
+| Variable                 | Purpose                                                                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                   |
+| `KYO_PROJECTS_DIR`       | The folder(s) projects live in, joined with the path separator (default: `~/Projects`); a project's tag is its path below it |
+| `KYO_DB_PATH`            | The SQLite index file                                                                                                        |
+| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`)    |
+| `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                        |
+| `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                              |
+| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                     |
+| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                       |
+| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a reflection (default: `1200`); keep it above Hindsight's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`           |
 
 ## Safety
 

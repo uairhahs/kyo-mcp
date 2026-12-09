@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A project's tag is its path below the projects folder.** The
+  SessionStart hook and `import_claude_memory` tag a project with its
+  folder's path below `~/Projects` (or `KYO_PROJECTS_DIR`), so
+  `~/Projects/acme/web-app` is `acme-web-app`, not `web-app`. A project
+  directly in the projects folder keeps the tag it had, and the hook
+  still lists concepts tagged with a nested project's bare folder name
+  (`web-app`), after the path-tagged ones. A memory folder from another
+  machine is read from the slug segment after `Projects`.
+- The SessionStart hook lists, besides the project's own concepts, those
+  tagged with an enclosing folder (`acme`), and in a section of their
+  own the user's global preferences: concepts tagged `global`, then those
+  of type `user`, up to 15. Its note tells Claude to tag what it records with the
+  project's path tag, and preferences that hold everywhere `global`.
+- The hook lists up to 40 concepts by default (was 12), at most 8 of them
+  full-text matches; when it leaves some out it says so rather than
+  calling them "more by search". Long descriptions are cut to 200
+  characters.
+- The PyPI page ends with the release's notes from this changelog, not
+  only a link to it.
+
+### Added
+
+- `--projects-dir DIR` for `import_claude_memory` and `hook
+session-start` names the folder projects live in for that run
+  (repeatable), in place of `KYO_PROJECTS_DIR`; give both the same one. A
+  memory folder from another machine is also matched against that
+  folder's path.
+- `hook session-start` refuses a negative `--limit`.
+
 ## 0.3.3 (2026-12-09)
 
 ### Changed

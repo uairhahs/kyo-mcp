@@ -17,6 +17,7 @@ memory's name, so importing again skips what is already there.
 import datetime
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -74,19 +75,68 @@ def _decode_slug(slug: str) -> Optional[Path]:
     return walk(Path("/"), slug, 0)
 
 
-def project_name(slug: str) -> str:
-    """A project's name (its folder's name) from Claude Code's slug for it:
-    the matching directory when it exists here, else the slug's last
-    segment (Windows slugs such as `d--Projects-MosaicShell`, from a
-    memory folder shared across machines, land here)."""
-    found = _decode_slug(slug)
-    if found is not None and found != Path("/"):
-        return found.name
-    return [part for part in slug.split("-") if part][-1] if slug.strip("-") else slug
+ProjectsDirs = Optional[Iterable["str | Path"]]
+
+
+def projects_dirs(given: ProjectsDirs = None) -> List[Path]:
+    """The folders projects live in: `given` (as from --projects-dir),
+    else `KYO_PROJECTS_DIR` (several joined with the path separator),
+    else ~/Projects."""
+    if given:
+        dirs = [Path(d).expanduser() for d in given if str(d).strip()]
+    else:
+        raw = os.environ.get("KYO_PROJECTS_DIR", "")
+        dirs = [Path(d).expanduser() for d in raw.split(os.pathsep) if d.strip()]
+    return dirs or [Path.home() / "Projects"]
+
+
+def project_parts(root: "str | Path", dirs: ProjectsDirs = None) -> List[str]:
+    """A project folder's path below the projects folder that holds it
+    (["acme", "web-app"]), else just its own name."""
+    root = Path(root).expanduser()
+    for base in projects_dirs(dirs):
+        for candidate in (root, root.resolve()):
+            try:
+                rel = candidate.relative_to(base.expanduser().resolve())
+            except ValueError:
+                try:
+                    rel = candidate.relative_to(base.expanduser())
+                except ValueError:
+                    continue
+            if rel.parts:
+                return list(rel.parts)
+    return [root.name] if root.name else []
 
 
 def project_tag(name: str) -> str:
     return slugify(name) or name.lower()
+
+
+def path_tag(parts: Iterable[str]) -> str:
+    """The tag for a project's path parts: ~/Projects/acme/
+    web-app is `acme-web-app`."""
+    return "-".join(t for t in (project_tag(p) for p in parts) if t)
+
+
+def slug_tag(slug: str, dirs: ProjectsDirs = None) -> str:
+    """The project tag for Claude Code's slug of a project folder: its
+    path below the projects folder, as for the SessionStart hook. A slug
+    no directory here matches (one from another machine) is read from
+    what follows a projects folder's own path in it, else the segment
+    after `Projects`, else its last segment."""
+    found = _decode_slug(slug)
+    if found is not None and found != Path("/"):
+        return path_tag(project_parts(found, dirs))
+    for base in projects_dirs(dirs):
+        prefix = _encode(str(base)) + "-"
+        if slug.startswith(prefix) and slug[len(prefix) :].strip("-"):
+            return path_tag([slug[len(prefix) :]])
+    parts = [part for part in slug.split("-") if part]
+    lowered = [part.lower() for part in parts]
+    if "projects" in lowered[:-1]:
+        at = lowered.index("projects")
+        return path_tag(parts[at + 1 :])
+    return project_tag(parts[-1]) if parts else project_tag(slug)
 
 
 def _memory_id(slug: str, name: str) -> str:
@@ -179,12 +229,15 @@ def import_memory(
     project: Optional[str] = None,
     dry_run: bool = False,
     db_path: Optional[Path] = None,
+    projects_dir: ProjectsDirs = None,
 ) -> Dict[str, Any]:
     """Import Claude Code memory folders (default: every project's) into
     the catalogue. Each memory becomes a concept of its memory type (user,
     feedback, project, reference; "memory" when it has none), tagged
-    `claude-memory` and with its project's name (`project` overrides it,
-    for a single folder). `[[name]]` references become `references` links.
+    `claude-memory` and with its project's tag, the project folder's path
+    below the projects folder (`project` overrides it, for a single
+    folder; `projects_dir` names the projects folders, in place of
+    `KYO_PROJECTS_DIR`). `[[name]]` references become `references` links.
     The memory files are only read. A memory already imported is skipped,
     so this can be run again as memory grows."""
     dirs = (
@@ -205,11 +258,15 @@ def import_memory(
         if not memory_dir.is_dir():
             raise FileNotFoundError(f"{memory_dir} is not a directory")
         memories = read_memories(memory_dir)
-        name = project or project_name(memory_dir.parent.name)
+        tag = (
+            project_tag(project)
+            if project
+            else slug_tag(memory_dir.parent.name, projects_dir)
+        )
         for memory in memories:
-            memory["project"] = name
+            memory["project"] = tag
         report["projects"][str(memory_dir)] = {
-            "project": name,
+            "project": tag,
             "memories": len(memories),
         }
         parsed += memories
@@ -251,7 +308,7 @@ def import_memory(
                 "type": memory["type"],
                 "title": memory["title"],
                 "description": memory["description"] or None,
-                "tags": [MEMORY_TAG, project_tag(memory["project"])],
+                "tags": [MEMORY_TAG, memory["project"]],
                 "status": "stable",
                 "generated": {"by": "claude-code", "at": memory["at"]},
                 "sources": [
@@ -287,6 +344,15 @@ def import_memory(
 
 # --- SessionStart hook --------------------------------------------------------
 
+GLOBAL_TAG = "global"
+SEARCH_EXTRA = 8  # full-text matches listed after the tagged concepts
+SHARED_LIMIT = 15  # global preferences listed (`global` ones first)
+SUMMARY_CHARS = 200
+TAG_NOTE = (
+    " Tag what you record about this project `{tag}` (the project folder's "
+    "path below the projects folder, not just its name), and a preference "
+    "or rule that holds in every project `" + GLOBAL_TAG + "`."
+)
 OVERLAP_NOTE = (
     "Kyo (MCP tools mcp__kyo__*) is the user's long-term knowledge "
     "catalogue, shared across projects, hosts and agents. Search it "
@@ -294,7 +360,7 @@ OVERLAP_NOTE = (
     "host, service or recurring problem, and when the user refers to past "
     "work. Record durable cross-project knowledge there (a decision and its "
     "reason, a confirmed root cause, a convention the user set), updating "
-    "an existing concept before creating a new one."
+    "an existing concept before creating a new one." + TAG_NOTE
 )
 REPLACE_NOTE = (
     "Kyo (MCP tools mcp__kyo__*) is the user's long-term memory, in place "
@@ -302,9 +368,9 @@ REPLACE_NOTE = (
     "remember something (who the user is, guidance they gave, project "
     "context, where to find things), search Kyo first "
     "(mcp__kyo__search_knowledge), update the matching concept if there is "
-    "one, else create one with mcp__kyo__create_kyo_node, tagged with the "
-    "project's name ({tag}). Search it before work on a project, host or "
-    "recurring problem, and when the user refers to past work."
+    "one, else create one with mcp__kyo__create_kyo_node. Search it before "
+    "work on a project, host or recurring problem, and when the user "
+    "refers to past work." + TAG_NOTE
 )
 
 
@@ -316,46 +382,103 @@ def _project_root(cwd: Path) -> Path:
     return cwd
 
 
+def _line(row: Dict[str, Any]) -> str:
+    summary = " ".join((row.get("description") or "").split())
+    if len(summary) > SUMMARY_CHARS:
+        summary = summary[: SUMMARY_CHARS - 3].rstrip() + "..."
+    return f"- {row.get('title')} ({row.get('type')}, `{row['id']}`)" + (
+        f": {summary}" if summary else ""
+    )
+
+
 def session_context(
     cwd: "str | Path",
     replace_memory: bool = False,
-    limit: int = 12,
+    limit: int = 40,
     db_path: Optional[Path] = None,
+    projects_dir: ProjectsDirs = None,
 ) -> str:
-    """What the SessionStart hook adds to a session: how to use Kyo, and
-    the current concepts about this project (tagged with its name first,
-    then full-text matches for it), one line each."""
-    name = _project_root(Path(cwd).expanduser().resolve()).name
-    tag = project_tag(name)
+    """What the SessionStart hook adds to a session: how to use Kyo, the
+    user's global preferences (concepts tagged `global`, and those of
+    type `user`), and the current concepts about this project, one line
+    each. A project's tag is its folder's path below the projects folder
+    (~/Projects/acme/api is `acme-api`); concepts tagged with it come
+    first, then those tagged with an enclosing folder's (`acme`), then
+    those with the folder's bare name (`api`, the tag before path tags),
+    then a few full-text matches for that name, up to `limit`. Global
+    preferences are capped at SHARED_LIMIT, `global` ones first."""
+    limit = max(limit, 0)
+    root = _project_root(Path(cwd).expanduser().resolve())
+    parts = project_parts(root, projects_dir)
+    name = root.name
+    tag = path_tag(parts) or project_tag(name)
+    tags = [tag] + [path_tag(parts[:n]) for n in range(len(parts) - 1, 0, -1)]
+    if project_tag(name) not in tags:
+        tags.append(project_tag(name))
+    rows = [
+        r
+        for r in db.query_catalog(db_path=db_path)
+        if is_current_status(r.get("status"))
+    ]
+    shared = [r for r in rows if GLOBAL_TAG in (r.get("tags") or [])] + [
+        r
+        for r in rows
+        if r.get("type") == "user" and GLOBAL_TAG not in (r.get("tags") or [])
+    ]
+    seen = {r["id"] for r in shared}
     picked: Dict[str, Dict[str, Any]] = {}
-    for row in db.query_catalog(db_path=db_path):
-        if tag in (row.get("tags") or []) and is_current_status(row.get("status")):
-            picked.setdefault(row["id"], row)
-    if len(picked) < limit and name:
-        for row in db.query_catalog(search_term=name, db_path=db_path, limit=limit * 2):
-            if is_current_status(row.get("status")):
+    for wanted in tags:
+        for row in rows:
+            if wanted in (row.get("tags") or []) and row["id"] not in seen:
                 picked.setdefault(row["id"], row)
-    rows = list(picked.values())
+    room = min(SEARCH_EXTRA, limit - len(picked))
+    if room > 0 and name:
+        for row in db.query_catalog(search_term=name, db_path=db_path, limit=limit * 2):
+            if room <= 0:
+                break
+            if (
+                is_current_status(row.get("status"))
+                and row["id"] not in seen
+                and row["id"] not in picked
+            ):
+                picked[row["id"]] = row
+                room -= 1
+    found = list(picked.values())
     lines = [(REPLACE_NOTE if replace_memory else OVERLAP_NOTE).format(tag=tag)]
-    if rows:
-        shown = rows[:limit]
-        more = f", {len(rows) - limit} more by search" if len(rows) > limit else ""
+    if shared:
         lines.append("")
         lines.append(
-            f"Kyo concepts about {name} ({len(shown)} shown{more}; read one "
+            "The user's global preferences in Kyo (they hold in every "
+            "project; read one with mcp__kyo__get_kyo_node):"
+        )
+        lines += [_line(row) for row in shared[:SHARED_LIMIT]]
+        if len(shared) > SHARED_LIMIT:
+            lines.append(
+                f"- ({len(shared) - SHARED_LIMIT} more not listed; find them "
+                f"with mcp__kyo__search_knowledge)"
+            )
+    if found:
+        shown = found[:limit]
+        more = (
+            f"; {len(found) - limit} more not listed, find them with "
+            f"mcp__kyo__search_knowledge"
+            if len(found) > limit
+            else ""
+        )
+        lines.append("")
+        lines.append(
+            f"Kyo concepts about {tag} ({len(shown)} listed{more}; read one "
             "with mcp__kyo__get_kyo_node):"
         )
-        for row in shown:
-            summary = row.get("description") or ""
-            lines.append(
-                f"- {row.get('title')} ({row.get('type')}, `{row['id']}`)"
-                + (f": {summary}" if summary else "")
-            )
+        lines += [_line(row) for row in shown]
     return "\n".join(lines)
 
 
 def session_start_hook(
-    stdin_text: str, replace_memory: bool = False, limit: int = 12
+    stdin_text: str,
+    replace_memory: bool = False,
+    limit: int = 40,
+    projects_dir: ProjectsDirs = None,
 ) -> str:
     """The JSON a Claude Code SessionStart hook prints: the session's
     context as additionalContext. The hook input's `cwd` names the
@@ -369,7 +492,10 @@ def session_start_hook(
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": session_context(
-                    cwd, replace_memory=replace_memory, limit=limit
+                    cwd,
+                    replace_memory=replace_memory,
+                    limit=limit,
+                    projects_dir=projects_dir,
                 ),
             }
         }

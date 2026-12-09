@@ -27,8 +27,9 @@ Commands:
     validate_bundle <bundle_dir> [--strict]
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
     move_bundle <new_dir>
-    import_claude_memory [memory_dir ...] [--project NAME] [--dry-run]
-    hook session-start [--replace-memory] [--limit N]
+    import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
+                         [--dry-run]
+    hook session-start [--replace-memory] [--limit N] [--projects-dir DIR]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
 and exit with status 1.
@@ -288,7 +289,12 @@ def cmd_import_claude_memory(args: argparse.Namespace) -> Any:
 
     if args.project and len(args.memory_dir) != 1:
         raise CommandError("--project needs exactly one memory_dir")
-    return import_memory(args.memory_dir, project=args.project, dry_run=args.dry_run)
+    return import_memory(
+        args.memory_dir,
+        project=args.project,
+        dry_run=args.dry_run,
+        projects_dir=args.projects_dir,
+    )
 
 
 def run_hook(args: argparse.Namespace) -> int:
@@ -302,7 +308,10 @@ def run_hook(args: argparse.Namespace) -> int:
         stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
         print(
             session_start_hook(
-                stdin, replace_memory=args.replace_memory, limit=args.limit
+                stdin,
+                replace_memory=args.replace_memory,
+                limit=args.limit,
+                projects_dir=args.projects_dir,
             )
         )
     except Exception as e:
@@ -335,6 +344,24 @@ def cmd_validate_bundle(args: argparse.Namespace) -> Any:
         kind = "finding(s)" if args.strict else "conformance error(s)"
         raise CommandError(f"{len(failures)} {kind}: " + json.dumps(failures))
     return result
+
+
+def non_negative(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, not {value}")
+    return value
+
+
+def add_projects_dir(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--projects-dir",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Folder projects live in, for their tags (repeatable; default: "
+        "KYO_PROJECTS_DIR, else ~/Projects)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -499,6 +526,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="A project's memory folder (default: all under ~/.claude/projects)",
     )
     p.add_argument("--project", default=None, help="Project name to tag them with")
+    add_projects_dir(p)
     p.add_argument(
         "--dry-run", action="store_true", help="Report what would be imported"
     )
@@ -511,7 +539,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Tell Claude to keep its memory in Kyo instead of memory files",
     )
-    p.add_argument("--limit", type=int, default=12, help="Concepts listed")
+    p.add_argument(
+        "--limit", type=non_negative, default=40, help="Project concepts listed"
+    )
+    add_projects_dir(p)
     p.set_defaults(func=run_hook)
 
     p = subparsers.add_parser("trigger_reflection")
