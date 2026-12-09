@@ -41,20 +41,6 @@ trunk fmt
 CI runs the tests on Python 3.13 and 3.14, builds the package and runs
 Trunk on every pull request.
 
-## Releasing
-
-A release is a pull request that bumps the version in
-`pkg/pyproject.toml`, `pkg/kyo_mcp/__init__.py` and `pkg/uv.lock`
-(run `uv lock`), and adds a dated `## X.Y.Z (YYYY-MM-DD)` section to
-`CHANGELOG.md`.
-Kyo's minor version follows the OKF spec it implements (0.3.x is OKF
-v0.3), so any other release, even one that changes behaviour, is a patch.
-
-Merging it is the release. The Release workflow sees a version with no
-`vX.Y.Z` tag yet, so it tests and builds, publishes to PyPI, then creates
-the tag and the GitHub release, with that CHANGELOG section as its notes.
-Pushes that don't change the version release nothing.
-
 ## AI-assisted contributions
 
 Contributions written with the help of AI tools are welcome, on the same
