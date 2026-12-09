@@ -92,6 +92,21 @@ jobs:
             exit 1
           fi
 
+      # PyPI shows only the package's README, so the release's notes go at
+      # its end; relative links point at the repository, as they would
+      # break on PyPI. Built from this copy only, never committed.
+      - name: Add the release notes to the PyPI description
+        run: |
+          {
+            echo
+            echo "## What's new in $VERSION"
+            echo
+            sed -E -e 's#\]\(\./#](#g' \
+              -e 's#\]\(([^):#/][^):]*)\)#](https://github.com/uairhahs/kyo-mcp/blob/main/\1)#g' release-notes.md
+            echo
+            echo "Earlier releases: [CHANGELOG.md](https://github.com/uairhahs/kyo-mcp/blob/main/CHANGELOG.md)."
+          } >> README.md
+
       - name: Check the package license matches the root license
         run: cmp ../LICENSE LICENSE
 
@@ -105,6 +120,14 @@ jobs:
 
       - name: Check the wheel installs and runs
         run: uv run --isolated --no-project --with dist/*.whl kyo-cli --help
+
+      - name: End-to-end smoke test (the built wheel)
+        run: uv run --isolated --no-project --with dist/*.whl python scripts/smoke_test.py
+
+      - name: Check the PyPI description has the release notes
+        run: |
+          uv run --isolated --no-project --with twine twine check --strict dist/*
+          unzip -p dist/*.whl '*.dist-info/METADATA' | grep -q "^## What's new in $VERSION$"
 
       - name: Upload distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
