@@ -51,7 +51,7 @@ from kyo_mcp.okf_schema import (
     is_current_status,
 )
 from kyo_mcp.okf_schema import trust_tier as compute_trust_tier
-from kyo_mcp.ontology import export_to_rdf_turtle
+from kyo_mcp.ontology import OntologyAnnotation, export_to_rdf_turtle
 from mcp.server.elicitation import (
     AcceptedElicitation,
     CancelledElicitation,
@@ -61,7 +61,7 @@ from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
@@ -186,6 +186,27 @@ def _is_current(row: Dict[str, Any]) -> bool:
     return is_current_status(row.get("status"))
 
 
+def _parse_sources(sources: List[Dict[str, Any]]) -> List[ProvenanceSource]:
+    parsed: List[ProvenanceSource] = []
+    for entry in sources:
+        if not isinstance(entry, dict):
+            raise ToolError("Each source must be a mapping with at least 'resource'.")
+        try:
+            parsed.append(ProvenanceSource(**entry))
+        except ValidationError as e:
+            raise ToolError(f"Invalid source entry: {e}") from e
+    return parsed
+
+
+def _parse_ontology(ontology: Dict[str, Any]) -> Optional[OntologyAnnotation]:
+    if not ontology:
+        return None
+    try:
+        return OntologyAnnotation.model_validate(ontology)
+    except ValidationError as e:
+        raise ToolError(f"Invalid ontology annotation: {e}") from e
+
+
 @kyo_tool(title="Create a node")
 async def create_kyo_node(
     title: str,
@@ -195,9 +216,10 @@ async def create_kyo_node(
     tags: Optional[list[str]] = None,
     status: ConceptStatus = "stable",
     stale_after: Optional[str] = None,
-    sources: Optional[List[Dict]] = None,
+    sources: Optional[List[Dict[str, Any]]] = None,
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
+    ontology: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Create a new knowledge node in the Kyo Knowledge Catalogue, stored as
     an OKF v0.3 concept file.
@@ -208,9 +230,13 @@ async def create_kyo_node(
     again: an RFC 3339 date-time with an offset, or a date (OKF §5).
     `body` is the node's markdown body; a minimal one is generated from the
     title and description when omitted. `superseded_by` is the id of the
-    node that replaces this one, with status "deprecated".
+    node that replaces this one, with status "deprecated". `ontology` sets
+    `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
+    `in_scheme`).
     """
     replacement = _replacement_path("", superseded_by) if superseded_by else None
+    parsed_sources = _parse_sources(sources) if sources else []
+    parsed_ontology = _parse_ontology(ontology) if ontology is not None else None
     okf_schema = OKFConcept(
         id=new_node_id(),
         type=concept_type,
@@ -223,7 +249,8 @@ async def create_kyo_node(
         stale_after=stale_after,
         generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
         verified=None,  # Explicitly unverified on creation
-        sources=[ProvenanceSource(**s) for s in (sources or [])],
+        sources=parsed_sources,
+        ontology=parsed_ontology,
     )
     markdown_body = body or f"# {title}\n\n{description}\n"
 
@@ -285,17 +312,21 @@ async def update_kyo_node(
     stale_after: Optional[str] = None,
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
+    sources: Optional[List[Dict[str, Any]]] = None,
+    ontology: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
-    remove it, and an empty list for tags to remove them all. To retire a
-    node, set status "deprecated" and superseded_by to the id of the node
-    that replaces it (OKF §5.4).
+    remove it, an empty list for tags or sources to remove them all, and an
+    empty mapping `{}` for ontology to remove it. To retire a node, set
+    status "deprecated" and superseded_by to the id of the node that
+    replaces it (OKF §5.4).
 
     Changing the content (title, description, type or body) refreshes the
     `generated` stamp, and a review made before it no longer counts toward
     the trust tier (OKF §5.3). Changing only tags, status, resource,
-    stale_after or superseded_by keeps both. Verification history is kept.
+    stale_after, superseded_by, sources or ontology keeps both. Verification
+    history is kept.
     """
     _require_node(node_id)
     requested = {
@@ -306,7 +337,7 @@ async def update_kyo_node(
         "status": status,
     }
     changes: Dict[str, Any] = {k: v for k, v in requested.items() if v is not None}
-    # None leaves these unchanged; "" clears them.
+    # None leaves these unchanged; "" / [] / {} clears them.
     if resource_uri is not None:
         changes["resource"] = {"uri": resource_uri} if resource_uri else None
     if stale_after is not None:
@@ -314,6 +345,15 @@ async def update_kyo_node(
     if superseded_by is not None:
         changes["superseded_by"] = (
             _replacement_path(node_id, superseded_by) if superseded_by else None
+        )
+    if sources is not None:
+        changes["sources"] = [
+            s.model_dump(exclude_none=True) for s in _parse_sources(sources)
+        ]
+    if ontology is not None:
+        parsed_ontology = _parse_ontology(ontology)
+        changes["ontology"] = (
+            parsed_ontology.model_dump(exclude_none=True) if parsed_ontology else None
         )
     if not changes and body is None:
         raise ToolError("Nothing to update: pass at least one field.")
@@ -589,13 +629,16 @@ def _can_elicit(ctx: Context) -> bool:
     )
 
 
-def _confirm_review(
+async def _confirm_review(
     node_id: str, ctx: Context
 ) -> Optional[Elicit[VerificationConfirmation]]:
-    """Ask the user to confirm a review, or None if the client can't ask."""
+    """Refresh and validate the node before prompting the user, so a missing
+    node fails without prompting and an externally added file shows its real
+    title; returns None if the client can't elicit."""
+    await _blocking(store.refresh)
+    node = _require_node(node_id)
     if not _can_elicit(ctx):
         return None
-    node = get_concept_by_id(node_id) or {}
     return Elicit(
         f'Mark "{node.get("title") or node_id}" ({node_id}) as reviewed by you? '
         "Its trust tier becomes Human-Reviewed.",

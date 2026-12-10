@@ -162,6 +162,37 @@ class TestUpdateAndDelete:
             await update_kyo_node(node_id)
 
     @pytest.mark.asyncio
+    async def test_update_sources_and_ontology_keep_review(self):
+        node_id = await make_node(
+            "Annotated",
+            ontology={"scheme": "SKOS", "concept_uri": "skos:Concept"},
+        )
+        assert get_concept_by_id(node_id)["ontology"]["concept_uri"] == "skos:Concept"
+        await verify_kyo_node(node_id, confirmed("alice"))
+
+        with patch("kyo_mcp.mcp_server.now_iso", return_value="2999-01-01T00:00:00Z"):
+            await update_kyo_node(
+                node_id,
+                sources=[{"resource": "https://example.com/spec", "title": "Spec"}],
+                ontology={
+                    "scheme": "DublinCore",
+                    "concept_uri": "dc:BibliographicResource",
+                },
+            )
+        node = get_concept_by_id(node_id)
+        assert [s["resource"] for s in node["sources"]] == ["https://example.com/spec"]
+        assert node["ontology"]["concept_uri"] == "dc:BibliographicResource"
+        assert "Human-Reviewed" in await get_node_trust_status(node_id)
+
+        await update_kyo_node(node_id, sources=[], ontology={})
+        node = get_concept_by_id(node_id)
+        assert node["sources"] == []
+        assert node["ontology"] is None
+
+        with pytest.raises(ToolError, match="Invalid ontology"):
+            await update_kyo_node(node_id, ontology={"scheme": "SKOS"})
+
+    @pytest.mark.asyncio
     async def test_delete_removes_links(self):
         a = await make_node("A")
         b = await make_node("B")

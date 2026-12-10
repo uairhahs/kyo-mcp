@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 import yaml
 from kyo_mcp.common import parse_instant
 from kyo_mcp.ontology import OntologyAnnotation
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 # The statuses Kyo's tools write (§5.4). A file may carry any other value:
 # it is kept as written, and is not current knowledge.
@@ -251,9 +251,22 @@ class OKFConcept(BaseModel):
     @classmethod
     def _resource_from_uri(cls, value: Any) -> Any:
         # OKF writes `resource` as a bare URI string (§4.1).
+        if blank(value):
+            return None
         if isinstance(value, str):
-            return {"uri": value} if value else None
-        return value
+            return {"uri": value}
+        if isinstance(value, (bool, int, float, datetime.date)):
+            return {"uri": str(_as_text(value))}
+        if isinstance(value, dict):
+            cleaned = {
+                str(k): str(_as_text(v))
+                for k, v in value.items()
+                if not blank(v)
+                and isinstance(v, (str, bool, int, float, datetime.date))
+            }
+            return cleaned or None
+        # §11.2: an unexpected shape must not reject the concept.
+        return None
 
     @field_validator("verified", mode="before")
     @classmethod
@@ -388,7 +401,14 @@ class OKFConcept(BaseModel):
                     data["id"] = None if blank(value) else str(value)
             elif name == KYO_ONTOLOGY_KEY and isinstance(value, dict):
                 if key == KYO_ONTOLOGY_KEY or "ontology" not in data:
-                    data["ontology"] = value
+                    try:
+                        OntologyAnnotation.model_validate(value)
+                    except ValidationError:
+                        # §11.2 / §4.1: malformed extension stays in metadata
+                        # so it round-trips unchanged without rejecting the file.
+                        extras[key] = value
+                    else:
+                        data["ontology"] = value
             elif key in modelled:
                 data[key] = value
             else:
