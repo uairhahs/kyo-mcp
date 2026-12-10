@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.4 (2026-12-10)
+
+### Added
+
+- `catalogue_stats` MCP tool and `kyo-cli stats`: report total concepts and
+  links, counts by type, status, trust tier and freshness, and the most-used
+  tags (backed by an indexed `concept_tags` table, index schema v9).
+- Structured filters on `search_knowledge` and `kyo-cli search_concepts`:
+  filter by exact `tags` (`--tag`), `status` (`--status`), `verified_only`
+  (`--verified-only`), `trust_tier` (`--trust-tier`), `stale_only`
+  (`--stale-only`), and `current_only` (`--current-only`).
+
+### Changed
+
+- `search_knowledge` now shows each match's `description` and, when the
+  query matched in the body, a highlighted FTS5 match snippet.
+- Full-text search ranks by weighted BM25 (`title > description > tags >
+body_text`) instead of unweighted columns.
+- `search_knowledge(current_only=True)` now respects the bundle's declared
+  `okf_version` when resolving bare `superseded_by` paths (§6.2), matching
+  `store.refresh` and `lint_catalogue`.
+
 ## 0.3.3 (2026-12-09)
 
 ### Changed
