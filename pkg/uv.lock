@@ -489,16 +489,21 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "mcp" },
-    { name = "mnemosyne-memory" },
     { name = "networkx" },
     { name = "platformdirs" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+mnemosyne = [
+    { name = "mnemosyne-memory" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
+    { name = "mnemosyne-memory" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "requests" },
@@ -508,16 +513,18 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "mcp", specifier = ">=2.0.0" },
-    { name = "mnemosyne-memory", specifier = ">=3.15.1" },
+    { name = "mnemosyne-memory", marker = "extra == 'mnemosyne'", specifier = ">=3.15.1" },
     { name = "networkx", specifier = ">=3.6.1" },
     { name = "platformdirs", specifier = ">=4.0.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
     { name = "pyyaml", specifier = ">=6.0.3" },
 ]
+provides-extras = ["mnemosyne"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7.15.2" },
+    { name = "mnemosyne-memory", specifier = ">=3.15.1" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
     { name = "requests", specifier = ">=2.32.0" },

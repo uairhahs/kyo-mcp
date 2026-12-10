@@ -117,9 +117,12 @@ when to search Kyo, what is worth recording, and how to write a concept
 well. Copy or link its folder into your client's skills directory, such as
 `~/.claude/skills/kyo` for Claude Code.
 
-Nothing else needs to be running. Hindsight is opt-in: until
-`HINDSIGHT_API_BASE_URL` is set, its tools aren't offered, and syncing and
-deleting leave it out (see [Hindsight](#hindsight)).
+Nothing else needs to be running. Both memory bridges are opt-in:
+Hindsight is off until `HINDSIGHT_API_BASE_URL` is set (see
+[Hindsight](#hindsight)), and Mnemosyne is an optional extra
+(`uv tool install "kyo-mcp[mnemosyne]"` or
+`uvx --with mnemosyne-memory kyo-mcp`). Tools for unconfigured or
+uninstalled memory systems aren't offered.
 
 ## Claude Code
 
@@ -275,8 +278,10 @@ not as successful results containing error text.
 | `import_okf_bundle`   | Copy any OKF bundle's concepts and assets into the catalogue, byte for byte |
 | `validate_okf_bundle` | Run the specification's validator on a directory                            |
 
-**Memory systems** (optional; the Hindsight tools are offered only when
-`HINDSIGHT_API_BASE_URL` is set)
+**Memory systems** (optional; Hindsight tools are offered only when
+`HINDSIGHT_API_BASE_URL` is set, `sync_to_mnemosyne` only when
+`kyo-mcp[mnemosyne]` is installed, and `sync_all_to_memory_systems` when at
+least one is available)
 
 | Tool                          | What it does                                                                  |
 | ----------------------------- | ----------------------------------------------------------------------------- |

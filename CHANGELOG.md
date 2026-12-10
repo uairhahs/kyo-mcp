@@ -37,6 +37,16 @@
   tolerated per OKF §11.2 rather than rejecting the concept file.
 - `claude_code.py` now parses frontmatter with `okf_schema.parse_frontmatter`
   for consistent UTF-8 BOM and CRLF handling.
+- **Mnemosyne is now an optional extra (`kyo-mcp[mnemosyne]`).** Without it
+  installed, `sync_to_mnemosyne` is not offered (and
+  `sync_all_to_memory_systems` is omitted if Hindsight is also unset), and
+  full syncs skip Mnemosyne cleanly. Mnemosyne sync now includes concept
+  bodies and forgets retired (deprecated or unknown-status) concepts.
+- `sync_all_concepts` now tracks per-node sync failures per coroutine
+  (`stats["errors"]`) instead of overwriting a shared `last_error` across
+  concurrent tasks, and reports failed node IDs cleanly.
+- `trigger_reflection` now emits periodic MCP progress heartbeats while
+  waiting on Hindsight so clients with idle timeouts see live progress.
 
 ## 0.3.4 (2026-12-10)
 

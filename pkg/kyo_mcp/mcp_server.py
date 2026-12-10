@@ -25,7 +25,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
 from kyo_mcp import store
-from kyo_mcp.bridge import BridgeLayer, hindsight_configured
+from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import allows_root_fallback, declared_version, one_line
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
@@ -873,14 +873,59 @@ async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     )
 
 
+_REFLECT_HEARTBEAT_SECONDS = 15.0
+
+
+async def _run_with_progress(
+    coro,
+    ctx: Optional[Context],
+    label: str,
+    interval: Optional[float] = None,
+):
+    """Await a long-running coroutine while sending periodic MCP progress
+    notifications so clients with idle timeouts see that work is still running."""
+    if ctx is None:
+        return await coro
+    step = _REFLECT_HEARTBEAT_SECONDS if interval is None else interval
+
+    async def heartbeat() -> None:
+        elapsed = 0.0
+        while True:
+            await asyncio.sleep(step)
+            elapsed += step
+            try:
+                await ctx.report_progress(
+                    progress=elapsed,
+                    message=f"{label} ({int(elapsed)}s elapsed)...",
+                )
+            except Exception:  # noqa: BLE001 - best-effort keepalive
+                return
+
+    task = asyncio.create_task(heartbeat())
+    try:
+        return await coro
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 @kyo_tool(title="Hindsight reflection", open_world=True)
-async def trigger_reflection(query: str) -> str:
+async def trigger_reflection(query: str, ctx: Optional[Context] = None) -> str:
     """Trigger reflection in Hindsight to generate insights.
 
     Ask Hindsight to analyze your knowledge base and generate observations.
+    On local LLM backends a reflection can take many minutes; this tool emits
+    periodic MCP progress heartbeats while waiting. If your client enforces a
+    short hard wall timeout, run `kyo-cli trigger_reflection` in a background
+    shell instead.
     """
     bridge = BridgeLayer()
-    result = await bridge.trigger_reflection(query)
+    result = await _run_with_progress(
+        bridge.trigger_reflection(query), ctx, "Waiting on Hindsight reflection"
+    )
     if bridge.last_error:
         raise ToolError(f"Error triggering reflection: {bridge.last_error}")
     if not result:
@@ -929,7 +974,10 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
 
     output = "Sync completed:\n"
     output += f"  Total concepts: {stats['total']}\n"
-    output += f"  Synced to Mnemosyne: {stats['mnemosyne_success']}\n"
+    if stats.get("mnemosyne") == "not_installed":
+        output += "  Mnemosyne: not installed (install kyo-mcp[mnemosyne]), skipped\n"
+    else:
+        output += f"  Synced to Mnemosyne: {stats['mnemosyne_success']}\n"
     if stats.get("hindsight") == "not_configured":
         output += (
             "  Hindsight: not configured (HINDSIGHT_API_BASE_URL unset), skipped\n"
@@ -959,6 +1007,13 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
             f"{stats['deletions_completed']} (failed, will retry: "
             f"{stats['deletions_failed']})\n"
         )
+    errors = stats.get("errors") or []
+    if errors:
+        output += f"  Failed ({len(errors)}):\n"
+        for err in errors[:10]:
+            output += f"  - {err['node_id']} ({err['system']}): {err['error']}\n"
+        if len(errors) > 10:
+            output += f"  ... and {len(errors) - 10} more\n"
     if bridge.last_error:
         # Some of it failed: report the counts as an error, so the caller
         # can't take a partial sync for a complete one.
@@ -1170,10 +1225,9 @@ def _is_loopback(host: str) -> bool:
         return False  # any other hostname may resolve off this machine
 
 
-# Tools that only talk to Hindsight. main() leaves them out when Hindsight
-# isn't configured, so a client without it isn't offered tools that can only
-# fail. sync_all_to_memory_systems and sync_to_mnemosyne stay: Mnemosyne is
-# local.
+# Tools that only talk to Hindsight or Mnemosyne. main() leaves them out when
+# the corresponding integration isn't configured or installed, so clients
+# aren't offered tools that can only fail.
 HINDSIGHT_TOOLS = (
     "sync_to_hindsight",
     "check_hindsight_sync_status",
@@ -1182,16 +1236,24 @@ HINDSIGHT_TOOLS = (
     "trigger_reflection",
     "trigger_consolidation",
 )
+MNEMOSYNE_TOOLS = ("sync_to_mnemosyne",)
 
 
 def drop_unconfigured_tools() -> List[str]:
-    """Remove the Hindsight tools when Hindsight isn't configured; returns
-    the names removed."""
-    if hindsight_configured():
-        return []
-    for name in HINDSIGHT_TOOLS:
+    """Remove tools for memory systems that aren't configured or installed;
+    returns the names removed."""
+    removed: List[str] = []
+    has_hindsight = hindsight_configured()
+    has_mnemosyne = mnemosyne_available()
+    if not has_hindsight:
+        removed.extend(HINDSIGHT_TOOLS)
+    if not has_mnemosyne:
+        removed.extend(MNEMOSYNE_TOOLS)
+    if not has_hindsight and not has_mnemosyne:
+        removed.append("sync_all_to_memory_systems")
+    for name in removed:
         mcp.remove_tool(name)
-    return list(HINDSIGHT_TOOLS)
+    return removed
 
 
 def main(argv: Optional[List[str]] = None):
@@ -1240,11 +1302,9 @@ def main(argv: Optional[List[str]] = None):
             f"Serving on {args.host}:{args.port} with no authentication: "
             "anyone who can reach it can use every tool."
         )
-    if drop_unconfigured_tools():
-        log.info(
-            "Hindsight isn't configured (HINDSIGHT_API_BASE_URL unset): "
-            "its tools are not offered"
-        )
+    dropped = drop_unconfigured_tools()
+    if dropped:
+        log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     if args.transport == "stdio":
         mcp.run(transport="stdio")

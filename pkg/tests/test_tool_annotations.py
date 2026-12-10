@@ -76,3 +76,21 @@ def test_hindsight_tools_stay_with_hindsight():
     from kyo_mcp import mcp_server
 
     assert mcp_server.drop_unconfigured_tools() == []
+
+
+def test_mnemosyne_and_sync_all_dropped_when_unavailable(monkeypatch):
+    from kyo_mcp import mcp_server
+
+    tools = mcp_server.mcp._tool_manager._tools
+    monkeypatch.setattr(mcp_server.mcp._tool_manager, "_tools", dict(tools))
+    monkeypatch.setattr(mcp_server, "mnemosyne_available", lambda: False)
+    monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+    dropped = set(mcp_server.drop_unconfigured_tools())
+    assert dropped == (
+        set(mcp_server.HINDSIGHT_TOOLS)
+        | set(mcp_server.MNEMOSYNE_TOOLS)
+        | {"sync_all_to_memory_systems"}
+    )
+    names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+    assert not names & dropped
+    assert "search_knowledge" in names

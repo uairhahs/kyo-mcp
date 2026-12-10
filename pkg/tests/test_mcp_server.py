@@ -503,6 +503,26 @@ class TestTriggerReflection:
             output = await trigger_reflection("query")
         assert output == "No reflections generated."
 
+    @pytest.mark.asyncio
+    async def test_progress_heartbeat_fires_while_waiting(self, monkeypatch):
+        import asyncio
+        from unittest.mock import MagicMock
+
+        from kyo_mcp import mcp_server
+
+        monkeypatch.setattr(mcp_server, "_REFLECT_HEARTBEAT_SECONDS", 0.01)
+        ctx = MagicMock()
+        ctx.report_progress = AsyncMock()
+
+        async def slow_reflect(self, query):
+            await asyncio.sleep(0.035)
+            return hindsight.reflect_response("Done.")
+
+        with patch.object(BridgeLayer, "trigger_reflection", slow_reflect):
+            output = await trigger_reflection("query", ctx=ctx)
+        assert "Done." in output
+        assert ctx.report_progress.await_count >= 1
+
 
 class TestIsStale:
     def test_values(self):
