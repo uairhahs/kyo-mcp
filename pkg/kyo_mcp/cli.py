@@ -10,8 +10,17 @@ Commands:
     query_catalog <query> [...]                           (alias of search_concepts)
     stats [--tag-limit N]
     get_concept <concept_id>
-    create_concept <label> <summary> [--content TEXT] [--type TYPE]
+    create_concept <label> <summary> [--content TEXT] [--type TYPE] [--tag T]
+                   [--source S] [--status S] [--stale-after D] [--superseded-by ID]
+                   [--resource-uri URI]
+    update_concept <concept_id> [--title T] [--summary D] [--content TEXT] [--type T]
+                   [--tag T | --clear-tags] [--status S] [--resource-uri URI]
+                   [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
     create_link <source_id> <target_id> <link_type>
+    delete_link <source_id> <target_id> [--relation REL]  (alias: unlink_concepts)
+    get_links <concept_id> [--direction in|out|both]
+    find_path <source_id> <target_id> [--undirected]
+    trust_status <concept_id>
     verify_concept <concept_id> [--by NAME]
     delete_concept <concept_id> [--local-only]
     sync_to_mnemosyne <concept_id>
@@ -45,8 +54,21 @@ from typing import Any
 
 from kyo_mcp import store
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
-from kyo_mcp.database import catalogue_stats, get_concept_by_id, query_catalog
-from kyo_mcp.okf_schema import OKFConcept, is_current_status, trust_tier
+from kyo_mcp.database import (
+    catalogue_stats,
+    get_all_links,
+    get_concept_by_id,
+    get_links,
+    query_catalog,
+)
+from kyo_mcp.okf_schema import (
+    STATUSES,
+    OKFConcept,
+    ProvenanceSource,
+    current_verifications,
+    is_current_status,
+    trust_tier,
+)
 
 
 def _bridge():
@@ -125,24 +147,109 @@ def cmd_get_concept(args: argparse.Namespace) -> Any:
     return concept
 
 
+def _parse_sources(raw_sources: list[str]) -> list[dict[str, Any]]:
+    """Parse repeatable --source values: either a JSON mapping or a bare
+    resource string."""
+    parsed: list[dict[str, Any]] = []
+    for raw in raw_sources:
+        text = raw.strip()
+        if text.startswith("{"):
+            try:
+                obj = json.loads(text)
+            except json.JSONDecodeError as e:
+                raise CommandError(f"Invalid --source JSON: {e}") from e
+            if not isinstance(obj, dict):
+                raise CommandError("--source JSON must be an object")
+        else:
+            obj = {"resource": text}
+        try:
+            source = ProvenanceSource(**obj)
+        except Exception as e:
+            raise CommandError(f"Invalid --source value: {e}") from e
+        parsed.append(source.model_dump(exclude_none=True))
+    return parsed
+
+
+def _replacement_path(node_id: str, replacement_id: str) -> str:
+    if replacement_id == node_id:
+        raise CommandError("A concept can't supersede itself")
+    replacement = get_concept_by_id(replacement_id)
+    if not replacement:
+        raise CommandError(f"Concept {replacement_id} not found")
+    return f"/{replacement['bundle_path']}.md"
+
+
 def cmd_create_concept(args: argparse.Namespace) -> Any:
     """Create a new concept."""
-    concept_dict = {
+    concept_dict: dict[str, Any] = {
         "id": new_node_id(),
         "type": args.type,
         "title": args.label,
         "description": args.summary,
-        "status": "stable",
+        "status": args.status,
         "generated": {"by": GENERATOR, "at": now_iso()},
     }
     if args.tag:
         concept_dict["tags"] = args.tag
+    if args.source:
+        concept_dict["sources"] = _parse_sources(args.source)
+    if args.stale_after:
+        concept_dict["stale_after"] = args.stale_after
+    if args.resource_uri:
+        concept_dict["resource"] = {"uri": args.resource_uri}
+    if args.superseded_by:
+        concept_dict["superseded_by"] = _replacement_path("", args.superseded_by)
     body = args.content or f"# {args.label}\n\n{args.summary}\n"
     saved = store.save_concept(concept_dict, body, create=True)
     return {
         "created": True,
         "concept_id": concept_dict["id"],
         "file": str(store.concept_file(saved["bundle_path"])),
+    }
+
+
+def cmd_update_concept(args: argparse.Namespace) -> Any:
+    """Apply a partial update to an existing concept."""
+    if not get_concept_by_id(args.concept_id):
+        raise CommandError(f"Concept {args.concept_id} not found")
+    changes: dict[str, Any] = {}
+    if args.title is not None:
+        changes["title"] = args.title
+    if args.summary is not None:
+        changes["description"] = args.summary
+    if args.type is not None:
+        changes["type"] = args.type
+    if args.status is not None:
+        changes["status"] = args.status
+    if args.clear_tags:
+        changes["tags"] = []
+    elif args.tag is not None:
+        changes["tags"] = args.tag
+    if args.resource_uri is not None:
+        changes["resource"] = {"uri": args.resource_uri} if args.resource_uri else None
+    if args.stale_after is not None:
+        changes["stale_after"] = args.stale_after or None
+    if args.superseded_by is not None:
+        changes["superseded_by"] = (
+            _replacement_path(args.concept_id, args.superseded_by)
+            if args.superseded_by
+            else None
+        )
+    if args.clear_sources:
+        changes["sources"] = []
+    elif args.source is not None:
+        changes["sources"] = _parse_sources(args.source)
+    if not changes and args.content is None:
+        raise CommandError("Nothing to update: pass at least one field")
+    if args.content is not None or {"title", "description", "type"} & set(changes):
+        changes["generated"] = {"by": GENERATOR, "at": now_iso()}
+    updated = store.update_concept(args.concept_id, changes, body=args.content)
+    if updated is None:
+        raise CommandError(f"Concept {args.concept_id} not found")
+    return {
+        "updated": True,
+        "concept_id": args.concept_id,
+        "title": updated["title"],
     }
 
 
@@ -157,6 +264,119 @@ def cmd_create_link(args: argparse.Namespace) -> Any:
         "source_id": args.source_id,
         "target_id": args.target_id,
         "link_type": args.link_type,
+    }
+
+
+def cmd_delete_link(args: argparse.Namespace) -> Any:
+    """Remove typed link(s) from source to target."""
+    removed, in_body = store.remove_link(args.source_id, args.target_id, args.relation)
+    if not removed:
+        if in_body:
+            raise CommandError(
+                f"No typed link from {args.source_id} to {args.target_id}; "
+                "a body link remains until the body is edited"
+            )
+        raise CommandError(
+            f"No matching link from {args.source_id} to {args.target_id}"
+        )
+    return {
+        "removed": removed,
+        "source_id": args.source_id,
+        "target_id": args.target_id,
+        "in_body": in_body,
+    }
+
+
+def cmd_get_links(args: argparse.Namespace) -> Any:
+    """List incoming, outgoing, or all links for a concept."""
+    if not get_concept_by_id(args.concept_id):
+        raise CommandError(f"Concept {args.concept_id} not found")
+    links = get_links(args.concept_id, direction=args.direction)
+    titles: dict[str, str] = {}
+    enriched = []
+    for link in links:
+        other = (
+            link["target_id"]
+            if link["source_id"] == args.concept_id
+            else link["source_id"]
+        )
+        if other not in titles:
+            concept = get_concept_by_id(other)
+            titles[other] = concept["title"] if concept else ""
+        enriched.append(
+            {
+                **link,
+                "direction": "out" if link["source_id"] == args.concept_id else "in",
+                "other_id": other,
+                "other_title": titles[other],
+            }
+        )
+    return enriched
+
+
+def cmd_find_path(args: argparse.Namespace) -> Any:
+    """Find the shortest chain of links between two concepts."""
+    import itertools
+
+    import networkx as nx
+
+    for cid in (args.source_id, args.target_id):
+        if not get_concept_by_id(cid):
+            raise CommandError(f"Concept {cid} not found")
+    graph = nx.MultiDiGraph()
+    for node in query_catalog(include_body=False):
+        graph.add_node(node["id"], title=node.get("title"), type=node["type"])
+    for link in get_all_links():
+        graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
+    view = graph.to_undirected(as_view=True) if args.undirected else graph
+    try:
+        path = nx.shortest_path(view, args.source_id, args.target_id)
+    except nx.NetworkXNoPath:
+        return {"found": False, "path": [], "steps": []}
+    steps = []
+    for a, b in itertools.pairwise(path):
+        forward = graph.get_edge_data(a, b)
+        edges = forward or graph.get_edge_data(b, a) or {}
+        relation = next(iter(edges.values()), {}).get("type", "?")
+        steps.append(
+            {
+                "from": a,
+                "to": b,
+                "relation": relation,
+                "direction": "forward" if forward else "backward",
+            }
+        )
+    return {
+        "found": True,
+        "path": [{"id": nid, "title": graph.nodes[nid].get("title")} for nid in path],
+        "steps": steps,
+    }
+
+
+def cmd_trust_status(args: argparse.Namespace) -> Any:
+    """Return full trust, freshness, and lifecycle metadata for a concept."""
+    r = get_concept_by_id(args.concept_id)
+    if not r:
+        raise CommandError(f"Concept {args.concept_id} not found")
+    generated = r.get("generated") or {}
+    verified = r.get("verified") or []
+    current = current_verifications(verified, generated)
+    earlier = [v for v in current_verifications(verified) if v not in current]
+    status = r.get("status", "stable")
+    return {
+        "concept_id": args.concept_id,
+        "title": r.get("title"),
+        "trust_tier": trust_tier(verified, generated),
+        "status": status,
+        "known_status": status in STATUSES,
+        "is_current": is_current_status(status),
+        "superseded_by": r.get("superseded_by"),
+        "freshness": freshness(r.get("stale_after")),
+        "stale_after": r.get("stale_after"),
+        "generated": generated,
+        "current_verifications": current,
+        "earlier_verifications": earlier,
+        "sources_count": len(r.get("sources") or []),
     }
 
 
@@ -204,14 +424,18 @@ async def cmd_sync_to_mnemosyne(args: argparse.Namespace) -> Any:
     """Sync concept to Mnemosyne."""
     bridge = _bridge()
     success = await bridge.sync_concept_to_mnemosyne(_load_concept(args.concept_id))
-    return {"success": success, "error": bridge.last_error}
+    if not success:
+        raise CommandError(bridge.last_error or "Failed to sync to Mnemosyne")
+    return {"success": True, "error": None}
 
 
 async def cmd_sync_to_hindsight(args: argparse.Namespace) -> Any:
     """Queue concept for Hindsight fact extraction."""
     bridge = _bridge()
     success = await bridge.sync_concept_to_hindsight(_load_concept(args.concept_id))
-    return {"success": success, "error": bridge.last_error}
+    if not success:
+        raise CommandError(bridge.last_error or "Failed to sync to Hindsight")
+    return {"success": True, "error": None}
 
 
 async def cmd_check_hindsight_operation(args: argparse.Namespace) -> Any:
@@ -258,7 +482,9 @@ async def cmd_trigger_consolidation(args: argparse.Namespace) -> Any:
     """Trigger Hindsight consolidation."""
     bridge = _bridge()
     success = await bridge.trigger_consolidation()
-    return {"success": success, "error": bridge.last_error}
+    if not success:
+        raise CommandError(bridge.last_error or "Failed to trigger consolidation")
+    return {"success": True, "error": None}
 
 
 async def cmd_trigger_reflection(args: argparse.Namespace) -> Any:
@@ -423,13 +649,85 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--content", default=None, help="Markdown body")
     p.add_argument("--type", default="concept")
     p.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
+    p.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        help="Source resource or JSON object (repeatable)",
+    )
+    p.add_argument(
+        "--status",
+        default="stable",
+        choices=list(STATUSES),
+        help="Lifecycle status (default: stable)",
+    )
+    p.add_argument("--stale-after", default=None, help="RFC 3339 timestamp or date")
+    p.add_argument(
+        "--superseded-by", default=None, help="ID of the replacement concept"
+    )
+    p.add_argument("--resource-uri", default=None, help="Associated resource URI")
     p.set_defaults(func=cmd_create_concept)
+
+    p = subparsers.add_parser("update_concept", help="Update fields of a concept")
+    p.add_argument("concept_id")
+    p.add_argument("--title", default=None)
+    p.add_argument("--summary", "--description", dest="summary", default=None)
+    p.add_argument("--content", "--body", dest="content", default=None)
+    p.add_argument("--type", default=None)
+    p.add_argument("--tag", action="append", default=None, help="Replace tags")
+    p.add_argument("--clear-tags", action="store_true", help="Remove all tags")
+    p.add_argument("--status", default=None, choices=list(STATUSES))
+    p.add_argument("--resource-uri", default=None, help='Set resource URI ("" clears)')
+    p.add_argument(
+        "--stale-after", default=None, help='Set stale_after date ("" clears)'
+    )
+    p.add_argument(
+        "--superseded-by",
+        default=None,
+        help='Set replacement concept ID ("" clears)',
+    )
+    p.add_argument(
+        "--source",
+        action="append",
+        default=None,
+        help="Replace sources (resource or JSON object, repeatable)",
+    )
+    p.add_argument("--clear-sources", action="store_true", help="Remove all sources")
+    p.set_defaults(func=cmd_update_concept)
 
     p = subparsers.add_parser("create_link")
     p.add_argument("source_id")
     p.add_argument("target_id")
     p.add_argument("link_type")
     p.set_defaults(func=cmd_create_link)
+
+    for name in ("delete_link", "unlink_concepts"):
+        p = subparsers.add_parser(name, help="Remove typed link(s) between concepts")
+        p.add_argument("source_id")
+        p.add_argument("target_id")
+        p.add_argument("--relation", default=None, help="Only remove this relation")
+        p.set_defaults(func=cmd_delete_link)
+
+    p = subparsers.add_parser("get_links", help="List a concept's links")
+    p.add_argument("concept_id")
+    p.add_argument("--direction", choices=["in", "out", "both"], default="both")
+    p.set_defaults(func=cmd_get_links)
+
+    p = subparsers.add_parser(
+        "find_path", help="Find shortest link path between two concepts"
+    )
+    p.add_argument("source_id")
+    p.add_argument("target_id")
+    p.add_argument(
+        "--undirected",
+        action="store_true",
+        help="Follow links in either direction",
+    )
+    p.set_defaults(func=cmd_find_path)
+
+    p = subparsers.add_parser("trust_status", help="Show trust and freshness metadata")
+    p.add_argument("concept_id")
+    p.set_defaults(func=cmd_trust_status)
 
     p = subparsers.add_parser(
         "verify_concept", help="Record that you reviewed a concept"
