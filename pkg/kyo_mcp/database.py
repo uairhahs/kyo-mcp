@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import platformdirs
-from kyo_mcp.okf_schema import OKFConcept
+from kyo_mcp.common import freshness
+from kyo_mcp.okf_schema import OKFConcept, trust_tier
 
 # Explicit override for the default database location. Tests and embedders
 # may set this directly; otherwise the path comes from the environment (see
@@ -174,6 +175,37 @@ def _migrate_v8(cursor: sqlite3.Cursor) -> None:
     cursor.execute("ALTER TABLE pending_deletions ADD COLUMN hindsight_synced INTEGER")
 
 
+def _migrate_v9(cursor: sqlite3.Cursor) -> None:
+    """Indexed tag join table for exact tag filtering and taxonomy counts
+    without scanning and JSON-decoding every concept row."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS concept_tags (
+            concept_id TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            PRIMARY KEY (concept_id, tag),
+            FOREIGN KEY (concept_id) REFERENCES knowledge_concepts(id) ON DELETE CASCADE
+        )
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_concept_tags_tag ON concept_tags(tag)"
+    )
+    rows = cursor.execute("SELECT id, tags FROM knowledge_concepts").fetchall()
+    pairs = []
+    for concept_id, raw_tags in rows:
+        try:
+            parsed_tags = json.loads(raw_tags or "[]")
+        except (json.JSONDecodeError, TypeError):
+            parsed_tags = []
+        if isinstance(parsed_tags, list):
+            for tag in dict.fromkeys(str(t) for t in parsed_tags if t):
+                pairs.append((concept_id, tag))
+    if pairs:
+        cursor.executemany(
+            "INSERT OR IGNORE INTO concept_tags (concept_id, tag) VALUES (?, ?)",
+            pairs,
+        )
+
+
 # Hindsight state of a row: any of these set means Hindsight holds (or may
 # hold, for an operation that failed part way) a document for the node.
 _HINDSIGHT_STATE_COLUMNS = (
@@ -195,6 +227,7 @@ MIGRATIONS: List[Callable[[sqlite3.Cursor], None]] = [
     _migrate_v6,
     _migrate_v7,
     _migrate_v8,
+    _migrate_v9,
 ]
 
 
@@ -290,6 +323,18 @@ def _concept_row(
     }
 
 
+def _sync_concept_tags(
+    connection: sqlite3.Connection, concept_id: str, tags: List[str]
+) -> None:
+    connection.execute("DELETE FROM concept_tags WHERE concept_id = ?", (concept_id,))
+    pairs = [(concept_id, t) for t in dict.fromkeys(tags) if t]
+    if pairs:
+        connection.executemany(
+            "INSERT OR IGNORE INTO concept_tags (concept_id, tag) VALUES (?, ?)",
+            pairs,
+        )
+
+
 def create_concept(
     concept_dict: Dict[str, Any],
     markdown_body: str = "",
@@ -376,6 +421,7 @@ def create_concept(
                 """,
                 row,
             )
+        _sync_concept_tags(connection, validated.id, validated.tags or [])
 
 
 def update_concept(
@@ -431,6 +477,9 @@ def delete_concept(
         connection.execute(
             "DELETE FROM knowledge_links WHERE source_id = ? OR target_id = ?",
             (concept_id, concept_id),
+        )
+        connection.execute(
+            "DELETE FROM concept_tags WHERE concept_id = ?", (concept_id,)
         )
         cursor = connection.execute(
             "DELETE FROM knowledge_concepts WHERE id = ?", (concept_id,)
@@ -573,27 +622,59 @@ def _fts_match(terms: List[str], match_all: bool) -> str:
     return (" AND " if match_all else " OR ").join(quoted)
 
 
+# Column weights for FTS5 BM25 ranking over (title, description, tags,
+# body_text). Title and description hits outrank incidental body mentions.
+_FTS_BM25_WEIGHTS = "10.0, 5.0, 4.0, 1.0"
+_SNIPPET_START = "\x01"
+_SNIPPET_END = "\x02"
+
+
+def _format_snippet(raw: Optional[str]) -> Optional[str]:
+    """Turn an FTS5 snippet marked with control-character sentinels into a
+    clean one-line markdown excerpt, or None when the body column had no
+    highlighted match."""
+    if not raw or _SNIPPET_START not in raw:
+        return None
+    collapsed = " ".join(raw.split())
+    return collapsed.replace(_SNIPPET_START, "**").replace(_SNIPPET_END, "**")
+
+
 def query_catalog(
     type_filter: Optional[str] = None,
     search_term: Optional[str] = None,
     db_path: Optional[Path] = None,
     limit: Optional[int] = None,
+    tags: Optional[List[str]] = None,
+    status: Optional[str] = None,
+    include_snippets: bool = False,
 ) -> List[Dict[str, Any]]:
-    """List concepts, optionally filtered by type and a search over title,
-    description, tags, and body, ranked by relevance. A query matching
-    every term (as a prefix) is tried first; if that finds nothing and the
-    query has more than one word, it's retried requiring only one term to
-    match, so a natural-language query still surfaces the closest results
-    instead of coming back empty. An empty search_term lists concepts
-    newest first."""
+    """List concepts, optionally filtered by type, tags, status, and a search
+    over title, description, tags, and body, ranked by weighted BM25
+    relevance (title > description > tags > body). A query matching every term
+    (as a prefix) is tried first; if that finds nothing and the query has more
+    than one word, it's retried requiring only one term to match, so a
+    natural-language query still surfaces the closest results instead of
+    coming back empty. An empty search_term lists concepts newest first.
+
+    When `tags` is given, every listed tag must be present on the concept.
+    When `include_snippets` is True and `search_term` is non-empty, each
+    returned dict also carries `match_snippet` (a short highlighted excerpt
+    when the query matched in `body_text`, else None)."""
     connection = get_connection(db_path)
     terms = _fts_terms(search_term) if search_term else []
+    required_tags = [t for t in dict.fromkeys(tags or []) if t]
 
     def run(fts: str) -> List[sqlite3.Row]:
         params: List[Any] = []
         if fts:
+            snippet_col = (
+                ", snippet(knowledge_fts, 3, char(1), char(2), '...', 24) "
+                "AS _match_snippet"
+                if include_snippets
+                else ""
+            )
             sql = (
-                "SELECT c.* FROM knowledge_fts f "
+                f"SELECT c.*{snippet_col} FROM knowledge_fts f "
                 "JOIN knowledge_concepts c ON c.rowid = f.rowid "
                 "WHERE knowledge_fts MATCH ?"
             )
@@ -603,8 +684,17 @@ def query_catalog(
         if type_filter:
             sql += " AND c.type = ?"
             params.append(type_filter)
+        if status:
+            sql += " AND c.status = ?"
+            params.append(status)
+        for tag in required_tags:
+            sql += (
+                " AND EXISTS (SELECT 1 FROM concept_tags ct "
+                "WHERE ct.concept_id = c.id AND ct.tag = ?)"
+            )
+            params.append(tag)
         sql += (
-            " ORDER BY bm25(knowledge_fts)"
+            f" ORDER BY bm25(knowledge_fts, {_FTS_BM25_WEIGHTS})"
             if fts
             else " ORDER BY c.updated_at DESC, c.id"
         )
@@ -616,7 +706,71 @@ def query_catalog(
     rows = run(_fts_match(terms, match_all=True)) if terms else run("")
     if not rows and len(terms) > 1:
         rows = run(_fts_match(terms, match_all=False))
-    return [_deserialize_concept(row) for row in rows]
+
+    results: List[Dict[str, Any]] = []
+    for row in rows:
+        item = _deserialize_concept(row)
+        if include_snippets:
+            raw_snippet = item.pop("_match_snippet", None)
+            item["match_snippet"] = _format_snippet(raw_snippet)
+        results.append(item)
+    return results
+
+
+def catalogue_stats(
+    tag_limit: int = 50, db_path: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Summary counts for the catalogue: totals, types, statuses, trust
+    tiers, freshness, and the most-used tags."""
+    conn = get_connection(db_path)
+    total_concepts = conn.execute("SELECT COUNT(*) FROM knowledge_concepts").fetchone()[
+        0
+    ]
+    total_links = conn.execute("SELECT COUNT(*) FROM knowledge_links").fetchone()[0]
+    types = {
+        row[0]: row[1]
+        for row in conn.execute(
+            "SELECT type, COUNT(*) AS n FROM knowledge_concepts "
+            "GROUP BY type ORDER BY n DESC, type"
+        ).fetchall()
+    }
+    statuses = {
+        row[0]: row[1]
+        for row in conn.execute(
+            "SELECT COALESCE(NULLIF(status, ''), 'stable') AS s, COUNT(*) AS n "
+            "FROM knowledge_concepts GROUP BY s ORDER BY n DESC, s"
+        ).fetchall()
+    }
+    total_tags = conn.execute(
+        "SELECT COUNT(DISTINCT tag) FROM concept_tags"
+    ).fetchone()[0]
+    tag_rows = conn.execute(
+        "SELECT tag, COUNT(*) AS n FROM concept_tags "
+        "GROUP BY tag ORDER BY n DESC, tag LIMIT ?",
+        (max(0, tag_limit),),
+    ).fetchall()
+    tags = {row[0]: row[1] for row in tag_rows}
+
+    tiers = {"Human-Reviewed": 0, "Machine-Confirmed": 0, "Unverified": 0}
+    freshness_counts = {"fresh": 0, "stale": 0, "malformed": 0}
+    for (raw_meta,) in conn.execute(
+        "SELECT metadata FROM knowledge_concepts"
+    ).fetchall():
+        meta = _load_json(raw_meta)
+        tier = trust_tier(meta.get("verified"), meta.get("generated"))
+        tiers[tier] += 1
+        freshness_counts[freshness(meta.get("stale_after"))] += 1
+
+    return {
+        "concepts": total_concepts,
+        "links": total_links,
+        "types": types,
+        "statuses": statuses,
+        "trust_tiers": tiers,
+        "freshness": freshness_counts,
+        "total_tags": total_tags,
+        "tags": tags,
+    }
 
 
 def get_concept_by_id(

@@ -47,12 +47,17 @@ and `reference` types match Claude Code's memory types.
 
 ## Searching
 
-`mcp__kyo__search_knowledge(search_term, concept_type="all", limit=20,
-current_only=False)` ranks by relevance over titles, descriptions, tags and
-bodies. A multi-word query that matches nothing exactly falls back to any
-word, so plain language works. Keep `limit` small (5 to 10): results carry
-whole bodies. Pass `current_only=True` when you want what is true now:
-deprecated concepts are replaced by their successors.
+`mcp__kyo__search_knowledge(search_term="", concept_type="all", limit=20,
+current_only=False, tags=None, status=None, verified_only=False,
+trust_tier=None, stale_only=False)` ranks by weighted relevance (title,
+description, tags, then body). A multi-word query that matches nothing
+exactly falls back to any word, so plain language works. Results show each
+concept's description and, when the query matched in the body, a highlighted
+match snippet; keep `limit` small (5 to 10) to keep context tight. Pass
+`current_only=True` when you want what is true now: deprecated concepts are
+replaced by their successors. Pass `tags=[...]` (with or without a
+`search_term`) to narrow by exact tags, and use `mcp__kyo__catalogue_stats()`
+to see what types and tags are in use.
 
 Then read what matters with `mcp__kyo__get_kyo_node(node_id)`, and follow
 `mcp__kyo__get_node_links(node_id)` to related concepts. Treat what you

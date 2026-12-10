@@ -10,6 +10,7 @@ from kyo_mcp.common import GENERATOR, is_stale
 from kyo_mcp.database import get_concept_by_id
 from kyo_mcp.mcp_server import (
     VerificationConfirmation,
+    catalogue_stats,
     create_kyo_node,
     delete_kyo_node,
     find_path,
@@ -247,6 +248,101 @@ class TestSearchKnowledge:
         result = await search_knowledge(search_term="Many", limit=2)
         # The total counts every match; the limit cuts what is shown.
         assert "Found 5 result(s)" in result and "showing 2" in result
+
+    @pytest.mark.asyncio
+    async def test_search_shows_description_and_body_snippet(self):
+        await make_node(
+            "Key Rotation",
+            description="Steps to rotate release keys safely.",
+            body="# Key Rotation\n\nKeep the backup on the offline yubikey before rotating.\n",
+        )
+        by_title = await search_knowledge(search_term="Key Rotation")
+        assert "Description: Steps to rotate release keys safely." in by_title
+
+        by_body = await search_knowledge(search_term="yubikey")
+        assert "Description: Steps to rotate release keys safely." in by_body
+        assert "Match:" in by_body and "**yubikey**" in by_body
+
+    @pytest.mark.asyncio
+    async def test_search_omits_redundant_default_body_snippet(self):
+        await make_node(
+            "Default Body Note",
+            description="Contains unique photosynthesis summary.",
+        )
+        result = await search_knowledge(search_term="photosynthesis")
+        assert "Description: Contains unique photosynthesis summary." in result
+        assert "Match:" not in result
+
+    @pytest.mark.asyncio
+    async def test_search_structured_filters(self):
+        verified_id = await make_node(
+            "Verified Note",
+            tags=["sec", "ops"],
+            status="stable",
+            stale_after="2999-01-01",
+        )
+        await verify_kyo_node(verified_id, confirmed("alice"))
+        stale_draft_id = await make_node(
+            "Stale Draft",
+            tags=["sec"],
+            status="draft",
+            stale_after="2000-01-01",
+        )
+
+        by_tags = await search_knowledge(tags=["sec", "ops"])
+        assert verified_id in by_tags and stale_draft_id not in by_tags
+
+        by_status = await search_knowledge(status="draft")
+        assert stale_draft_id in by_status and verified_id not in by_status
+
+        by_verified = await search_knowledge(verified_only=True)
+        assert verified_id in by_verified and stale_draft_id not in by_verified
+
+        by_tier = await search_knowledge(trust_tier="Unverified")
+        assert stale_draft_id in by_tier and verified_id not in by_tier
+
+        by_stale = await search_knowledge(stale_only=True)
+        assert stale_draft_id in by_stale and verified_id not in by_stale
+
+    @pytest.mark.asyncio
+    async def test_superseded_respects_v03_bundle_root_fallback(self):
+        from kyo_mcp import store
+
+        root = store.bundle_dir()
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "index.md").write_text('---\nokf_version: "0.3"\n---\n')
+        (root / "tables").mkdir()
+        (root / "metrics").mkdir()
+        (root / "tables" / "new.md").write_text(
+            "---\ntype: Table\ntitle: New Target\n---\n"
+        )
+        # Bare path without leading "/" does not resolve from bundle root in v0.3 (§6.2).
+        (root / "metrics" / "old.md").write_text(
+            "---\ntype: Metric\ntitle: Legacy Metric\nstatus: deprecated\n"
+            "superseded_by: tables/new.md\n---\n"
+        )
+        result = await search_knowledge("Legacy Metric", current_only=True)
+        assert "Found 0 result(s)" in result
+        assert "New Target" not in result
+
+
+class TestCatalogueStats:
+    @pytest.mark.asyncio
+    async def test_catalogue_stats_reports_taxonomy(self):
+        a = await make_node("Node A", concept_type="lesson", tags=["kyo", "search"])
+        b = await make_node(
+            "Node B", concept_type="concept", tags=["kyo"], stale_after="2000-01-01"
+        )
+        await link_kyo_nodes(a, b, "references")
+        await verify_kyo_node(a, confirmed("alice"))
+
+        report = await catalogue_stats(tag_limit=1)
+        assert "Concepts: 2 | Links: 1" in report
+        assert "lesson: 1" in report and "concept: 1" in report
+        assert "Human-Reviewed: 1" in report and "Unverified: 1" in report
+        assert "stale: 1" in report
+        assert "Tags (2 unique; showing 1):" in report
+        assert "- kyo: 2" in report
 
 
 class TestLinks:
