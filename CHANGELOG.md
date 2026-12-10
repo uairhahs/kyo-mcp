@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.5 (2026-12-10)
+
+### Added
+
+- `update_kyo_node` now accepts `sources` and `ontology` (`[]` / `{}` clears
+  them without invalidating current reviews), and `create_kyo_node` accepts
+  `ontology`.
+- `kyo-cli` parity commands: `update_concept`, `delete_link` (alias
+  `unlink_concepts`), `get_links`, `find_path`, and `trust_status`, plus
+  `--source`, `--status`, `--stale-after`, `--superseded-by`, and
+  `--resource-uri` on `create_concept`.
+- `kyo-cli import_claude_memory --update` updates already-imported concepts
+  when their source memory files have changed.
+- `kyo-cli hook session-start` now includes cross-project `global`-tagged
+  and `user`-type concepts (opt out with `--no-global`), follows
+  `superseded_by` for deprecated matches, and shows `[Stale]` and trust-tier
+  badges.
+
+### Changed
+
+- `verify_kyo_node` now refreshes the bundle and checks that the node exists
+  before prompting the user via elicitation, so missing nodes fail without
+  prompting and externally added files show their real title.
+- `kyo-cli sync_to_hindsight`, `sync_to_mnemosyne`, and
+  `trigger_consolidation` now exit 1 with a JSON error on stderr on failure,
+  matching the rest of the CLI.
+- Write operations now index the written file directly and run a single
+  refresh per MCP write instead of multiple full-bundle scans; link rebuilds
+  run in a single SQLite transaction and scope in-place edits to changed
+  concepts; read-only refreshes no longer rewrite `.bundle-root` when
+  unchanged; metadata-only queries omit `body_text`.
+- `export_bundle` now holds the store's cross-process lock while refreshing
+  and copying files.
+- Malformed `x-kyo-ontology` and `resource` frontmatter values are now
+  tolerated per OKF §11.2 rather than rejecting the concept file.
+- `claude_code.py` now parses frontmatter with `okf_schema.parse_frontmatter`
+  for consistent UTF-8 BOM and CRLF handling.
+
 ## 0.3.4 (2026-12-10)
 
 ### Added
