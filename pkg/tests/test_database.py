@@ -730,3 +730,23 @@ class TestSearchRankingAndFilters:
         assert stats["freshness"] == {"fresh": 1, "stale": 1, "malformed": 0}
         assert stats["total_tags"] == 3
         assert stats["tags"] == {"alpha": 2, "beta": 1}
+
+    def test_query_catalog_metadata_only(self):
+        create_concept(
+            {
+                "id": "meta-only",
+                "type": "concept",
+                "title": "Compact Row",
+                "description": "Metadata projection",
+                "tags": ["fast"],
+                "status": "stable",
+            },
+            "Large body containing searchable zebra token.",
+        )
+        rows = query_catalog(
+            search_term="zebra", include_snippets=True, include_body=False
+        )
+        assert len(rows) == 1
+        assert "body_text" not in rows[0]
+        assert rows[0]["title"] == "Compact Row"
+        assert "**zebra**" in rows[0]["match_snippet"].lower()

@@ -3,7 +3,7 @@ import os
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import platformdirs
 from kyo_mcp.common import freshness
@@ -639,6 +639,12 @@ def _format_snippet(raw: Optional[str]) -> Optional[str]:
     return collapsed.replace(_SNIPPET_START, "**").replace(_SNIPPET_END, "**")
 
 
+_METADATA_COLUMNS = (
+    "c.id, c.type, c.title, c.description, c.resource, c.status, "
+    "c.tags, c.metadata, c.updated_at"
+)
+
+
 def query_catalog(
     type_filter: Optional[str] = None,
     search_term: Optional[str] = None,
@@ -647,6 +653,7 @@ def query_catalog(
     tags: Optional[List[str]] = None,
     status: Optional[str] = None,
     include_snippets: bool = False,
+    include_body: bool = True,
 ) -> List[Dict[str, Any]]:
     """List concepts, optionally filtered by type, tags, status, and a search
     over title, description, tags, and body, ranked by weighted BM25
@@ -659,10 +666,13 @@ def query_catalog(
     When `tags` is given, every listed tag must be present on the concept.
     When `include_snippets` is True and `search_term` is non-empty, each
     returned dict also carries `match_snippet` (a short highlighted excerpt
-    when the query matched in `body_text`, else None)."""
+    when the query matched in `body_text`, else None). Pass
+    `include_body=False` when callers only need metadata, avoiding reading
+    large `body_text` columns from SQLite."""
     connection = get_connection(db_path)
     terms = _fts_terms(search_term) if search_term else []
     required_tags = [t for t in dict.fromkeys(tags or []) if t]
+    select_cols = "c.*" if include_body else _METADATA_COLUMNS
 
     def run(fts: str) -> List[sqlite3.Row]:
         params: List[Any] = []
@@ -674,13 +684,13 @@ def query_catalog(
                 else ""
             )
             sql = (
-                f"SELECT c.*{snippet_col} FROM knowledge_fts f "
+                f"SELECT {select_cols}{snippet_col} FROM knowledge_fts f "
                 "JOIN knowledge_concepts c ON c.rowid = f.rowid "
                 "WHERE knowledge_fts MATCH ?"
             )
             params.append(fts)
         else:
-            sql = "SELECT c.* FROM knowledge_concepts c WHERE 1=1"
+            sql = f"SELECT {select_cols} FROM knowledge_concepts c WHERE 1=1"
         if type_filter:
             sql += " AND c.type = ?"
             params.append(type_filter)
@@ -1097,3 +1107,30 @@ def delete_outgoing_links(source_id: str, db_path: Optional[Path] = None) -> int
         return conn.execute(
             "DELETE FROM knowledge_links WHERE source_id = ?", (source_id,)
         ).rowcount
+
+
+def replace_links(
+    updates: Dict[str, List[Tuple[str, str]]], db_path: Optional[Path] = None
+) -> None:
+    """Replace outgoing links for every source_id in `updates` inside a
+    single SQLite transaction, avoiding per-node/per-edge commits during
+    link rebuilds."""
+    if not updates:
+        return
+    conn = get_connection(db_path)
+    with _lock, conn:
+        conn.executemany(
+            "DELETE FROM knowledge_links WHERE source_id = ?",
+            [(source_id,) for source_id in updates],
+        )
+        inserts = [
+            (source_id, target_id, rel)
+            for source_id, links in updates.items()
+            for target_id, rel in links
+        ]
+        if inserts:
+            conn.executemany(
+                "INSERT OR IGNORE INTO knowledge_links "
+                "(source_id, target_id, relation_type) VALUES (?, ?, ?)",
+                inserts,
+            )

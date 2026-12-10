@@ -120,7 +120,7 @@ def build_graph(db_path: Optional[Path] = None) -> nx.MultiDiGraph:
     """Build a fresh directed graph of every concept and link. A multigraph,
     since two nodes can be linked by several relation types."""
     graph = nx.MultiDiGraph()
-    for node in query_catalog(db_path=db_path):
+    for node in query_catalog(db_path=db_path, include_body=False):
         graph.add_node(node["id"], title=node.get("title"), type=node["type"])
     for link in get_all_links(db_path=db_path):
         graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
@@ -207,7 +207,7 @@ def _parse_ontology(ontology: Dict[str, Any]) -> Optional[OntologyAnnotation]:
         raise ToolError(f"Invalid ontology annotation: {e}") from e
 
 
-@kyo_tool(title="Create a node")
+@mcp.tool(title="Create a node", annotations=_annotations("Create a node"))
 async def create_kyo_node(
     title: str,
     description: str,
@@ -234,33 +234,41 @@ async def create_kyo_node(
     `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
     `in_scheme`).
     """
-    replacement = _replacement_path("", superseded_by) if superseded_by else None
     parsed_sources = _parse_sources(sources) if sources else []
     parsed_ontology = _parse_ontology(ontology) if ontology is not None else None
-    okf_schema = OKFConcept(
-        id=new_node_id(),
-        type=concept_type,
-        title=title,
-        description=description,
-        resource={"uri": resource_uri} if resource_uri else None,
-        tags=tags or [],
-        status=status,
-        superseded_by=replacement,
-        stale_after=stale_after,
-        generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
-        verified=None,  # Explicitly unverified on creation
-        sources=parsed_sources,
-        ontology=parsed_ontology,
-    )
-    markdown_body = body or f"# {title}\n\n{description}\n"
 
-    # create=True: an id collision must fail, never overwrite.
-    saved = await _blocking(
-        store.save_concept,
-        okf_schema.model_dump(mode="python"),
-        markdown_body,
-        create=True,
-    )
+    def _create() -> tuple[OKFConcept, Dict[str, Any]]:
+        with store.locked():
+            store.refresh()
+            replacement = (
+                _replacement_path("", superseded_by) if superseded_by else None
+            )
+            okf_schema = OKFConcept(
+                id=new_node_id(),
+                type=concept_type,
+                title=title,
+                description=description,
+                resource={"uri": resource_uri} if resource_uri else None,
+                tags=tags or [],
+                status=status,
+                superseded_by=replacement,
+                stale_after=stale_after,
+                generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
+                verified=None,  # Explicitly unverified on creation
+                sources=parsed_sources,
+                ontology=parsed_ontology,
+            )
+            markdown_body = body or f"# {title}\n\n{description}\n"
+            # create=True: an id collision must fail, never overwrite.
+            saved = store.save_concept(
+                okf_schema.model_dump(mode="python"),
+                markdown_body,
+                create=True,
+                _refresh=False,
+            )
+            return okf_schema, saved
+
+    okf_schema, saved = await _blocking(_create)
     file = store.concept_file(saved["bundle_path"])
     return (
         f"Node created successfully: {okf_schema.id} ({okf_schema.title}) | "
@@ -300,7 +308,10 @@ async def get_kyo_node(
     return output
 
 
-@kyo_tool(title="Update a node", destructive=True, idempotent=True)
+@mcp.tool(
+    title="Update a node",
+    annotations=_annotations("Update a node", destructive=True, idempotent=True),
+)
 async def update_kyo_node(
     node_id: str,
     title: Optional[str] = None,
@@ -328,7 +339,6 @@ async def update_kyo_node(
     stale_after, superseded_by, sources or ontology keeps both. Verification
     history is kept.
     """
-    _require_node(node_id)
     requested = {
         "title": title,
         "description": description,
@@ -342,10 +352,6 @@ async def update_kyo_node(
         changes["resource"] = {"uri": resource_uri} if resource_uri else None
     if stale_after is not None:
         changes["stale_after"] = stale_after or None
-    if superseded_by is not None:
-        changes["superseded_by"] = (
-            _replacement_path(node_id, superseded_by) if superseded_by else None
-        )
     if sources is not None:
         changes["sources"] = [
             s.model_dump(exclude_none=True) for s in _parse_sources(sources)
@@ -355,15 +361,30 @@ async def update_kyo_node(
         changes["ontology"] = (
             parsed_ontology.model_dump(exclude_none=True) if parsed_ontology else None
         )
-    if not changes and body is None:
-        raise ToolError("Nothing to update: pass at least one field.")
-    if body is not None or {"title", "description", "type"} & set(changes):
-        # §5.2: generated.at is the last meaningful change to the content.
-        changes["generated"] = {"by": GENERATOR, "at": now_iso()}
 
-    updated = await _blocking(store.update_concept, node_id, changes, body=body)
-    if updated is None:
-        raise ToolError(f"Node {node_id} not found in catalogue.")
+    def _update() -> Dict[str, Any]:
+        with store.locked():
+            store.refresh()
+            _require_node(node_id)
+            local_changes = dict(changes)
+            if superseded_by is not None:
+                local_changes["superseded_by"] = (
+                    _replacement_path(node_id, superseded_by) if superseded_by else None
+                )
+            if not local_changes and body is None:
+                raise ToolError("Nothing to update: pass at least one field.")
+            if body is not None or {"title", "description", "type"} & set(
+                local_changes
+            ):
+                # §5.2: generated.at is the last meaningful change to the content.
+                local_changes["generated"] = {"by": GENERATOR, "at": now_iso()}
+            current = get_concept_by_id(node_id)
+            if current is None:
+                raise ToolError(f"Node {node_id} not found in catalogue.")
+            merged = {**current, **local_changes, "id": node_id}
+            return store.save_concept(merged, body, _refresh=False)
+
+    updated = await _blocking(_update)
     return f"Node {node_id} updated ({updated['title']})"
 
 
@@ -406,19 +427,26 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     return f"Node {node_id} deleted ({remote})"
 
 
-@kyo_tool(title="Link two nodes", idempotent=True)
+@mcp.tool(
+    title="Link two nodes",
+    annotations=_annotations("Link two nodes", idempotent=True),
+)
 async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> str:
     """Connect two knowledge nodes (create a directed edge), e.g. with
     relation_type 'references' or 'derives_from'."""
-    missing = [i for i in (source_id, target_id) if not get_concept_by_id(i)]
-    if missing:
-        raise ToolError(f"Node(s) not found in catalogue: {', '.join(missing)}")
-
-    await _blocking(store.add_link, source_id, target_id, relation_type)
+    try:
+        await _blocking(store.add_link, source_id, target_id, relation_type)
+    except KeyError as e:
+        raise ToolError(
+            f"Node(s) not found in catalogue: {e.args[0].removeprefix('Concept(s) not found: ')}"
+        ) from e
     return f"Linked {source_id} -> {target_id} ({relation_type})"
 
 
-@kyo_tool(title="Unlink two nodes", destructive=True, idempotent=True)
+@mcp.tool(
+    title="Unlink two nodes",
+    annotations=_annotations("Unlink two nodes", destructive=True, idempotent=True),
+)
 async def unlink_kyo_nodes(
     source_id: str, target_id: str, relation_type: Optional[str] = None
 ) -> str:
@@ -530,10 +558,15 @@ async def search_knowledge(
         tags=tags,
         status=status,
         include_snippets=bool(search_term.strip()),
+        include_body=False,
     )
     note = ""
     if current_only:
-        by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
+        by_path = {
+            r["bundle_path"]: r
+            for r in query_catalog(include_body=False)
+            if r.get("bundle_path")
+        }
         fallback = allows_root_fallback(declared_version(store.bundle_dir()))
         current: List[Dict[str, Any]] = []
         replaced = 0
