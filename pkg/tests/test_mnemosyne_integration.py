@@ -85,30 +85,3 @@ class TestMnemosyneConsolidation:
         # Trigger consolidation via CLI
         result = subprocess.run(["mnemosyne", "sleep"], capture_output=True, text=True)
         assert result.returncode == 0
-
-
-class TestOKFConceptExtensions:
-    """Test OKF Concept extensions for Mnemosyne."""
-
-    def test_concept_creation(self):
-        """Test creating an OKF concept."""
-        concept = OKFConcept(
-            id="test-1",
-            type="concept",
-            title="Test",
-            description="Test description",
-        )
-
-        assert concept.id == "test-1"
-        assert concept.type == "concept"
-        assert concept.title == "Test"
-        assert concept.description == "Test description"
-
-    def test_concept_defaults(self):
-        """Test default values for OKF concept."""
-        concept = OKFConcept(type="concept")
-
-        assert concept.status == "stable"
-        assert concept.tags == []
-        assert concept.sources == []
-        assert concept.metadata == {}

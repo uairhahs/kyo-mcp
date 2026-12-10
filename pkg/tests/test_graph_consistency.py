@@ -1,5 +1,6 @@
-"""The database is the only source of truth: the graph view the server
-builds must reflect writes made by any process, with no restart."""
+"""No graph state is cached in memory: the graph view the server builds
+from the SQLite index must reflect writes made by any process, with no
+restart."""
 
 import datetime
 

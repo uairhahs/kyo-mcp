@@ -153,3 +153,81 @@ async def test_search_filters_by_type_and_matches_tags(capsys):
 
     _, none, _ = await run_cli(capsys, "search_concepts", "korin", "--type=lesson")
     assert none == []
+
+
+@pytest.mark.asyncio
+async def test_search_concepts_filters_and_snippets(capsys):
+    from kyo_mcp import store
+
+    _, first, _ = await run_cli(
+        capsys,
+        "create_concept",
+        "Rotation Runbook",
+        "Rotate signing keys",
+        "--type=playbook",
+        "--tag=security",
+        "--tag=release",
+        "--content=Store the offline yubikey in the safe before rotating.",
+    )
+    _, second, _ = await run_cli(
+        capsys,
+        "create_concept",
+        "Legacy Runbook",
+        "Old rotation steps",
+        "--type=playbook",
+        "--tag=security",
+    )
+    store.update_concept(
+        second["concept_id"],
+        {
+            "status": "deprecated",
+            "superseded_by": f"/{store.db.get_concept_by_id(first['concept_id'])['bundle_path']}.md",
+            "stale_after": "2000-01-01",
+        },
+    )
+    await run_cli(capsys, "verify_concept", first["concept_id"], "--by=alice")
+
+    code, by_tag, _ = await run_cli(
+        capsys, "search_concepts", "--tag=security", "--tag=release"
+    )
+    assert code == 0
+    assert [c["id"] for c in by_tag] == [first["concept_id"]]
+
+    code, by_snippet, _ = await run_cli(capsys, "search_concepts", "yubikey")
+    assert code == 0
+    assert "**yubikey**" in by_snippet[0]["match_snippet"].lower()
+
+    code, stale, _ = await run_cli(capsys, "search_concepts", "--stale-only")
+    assert code == 0
+    assert [c["id"] for c in stale] == [second["concept_id"]]
+
+    code, current, _ = await run_cli(
+        capsys, "search_concepts", "Legacy", "--current-only"
+    )
+    assert code == 0
+    assert [c["id"] for c in current] == [first["concept_id"]]
+
+    code, reviewed, _ = await run_cli(
+        capsys, "search_concepts", "--trust-tier=Human-Reviewed"
+    )
+    assert code == 0
+    assert [c["id"] for c in reviewed] == [first["concept_id"]]
+
+
+@pytest.mark.asyncio
+async def test_stats_command(capsys):
+    await run_cli(
+        capsys,
+        "create_concept",
+        "Alpha",
+        "First",
+        "--type=lesson",
+        "--tag=kyo",
+        "--tag=search",
+    )
+    code, out, _ = await run_cli(capsys, "stats", "--tag-limit=1")
+    assert code == 0
+    assert out["concepts"] == 1
+    assert out["types"] == {"lesson": 1}
+    assert out["total_tags"] == 2
+    assert len(out["tags"]) == 1

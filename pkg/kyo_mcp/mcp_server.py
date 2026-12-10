@@ -27,7 +27,9 @@ import networkx as nx
 from kyo_mcp import store
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
+from kyo_mcp.bundle_format import allows_root_fallback, declared_version, one_line
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
+from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
     get_all_links,
@@ -44,10 +46,11 @@ from kyo_mcp.okf_schema import (
     GeneratedInfo,
     OKFConcept,
     ProvenanceSource,
+    TrustTier,
     current_verifications,
     is_current_status,
-    trust_tier,
 )
+from kyo_mcp.okf_schema import trust_tier as compute_trust_tier
 from kyo_mcp.ontology import export_to_rdf_turtle
 from mcp.server.elicitation import (
     AcceptedElicitation,
@@ -141,28 +144,41 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
 
 
 def _tier(row: Dict[str, Any]) -> str:
-    return trust_tier(row.get("verified"), row.get("generated"))
+    return compute_trust_tier(row.get("verified"), row.get("generated"))
 
 
-def _superseded(row: Dict[str, Any], rows_by_path: Dict[str, Any]) -> Dict[str, Any]:
+def _superseded(
+    row: Dict[str, Any],
+    rows_by_path: Dict[str, Any],
+    root_fallback: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Follow `superseded_by` (§5.4) from a deprecated node to the node that
     replaces it, through a chain of them; the node itself if there's none."""
-    from kyo_mcp.bundle_format import resolve_path_field
+    return store.resolve_superseded(row, rows_by_path, root_fallback=root_fallback)
 
-    seen = {row["id"]}
-    while row.get("status") == "deprecated" and row.get("superseded_by"):
-        target = resolve_path_field(
-            str(row["superseded_by"]),
-            row.get("bundle_path") or "",
-            rows_by_path.__contains__,
-            True,
-        )
-        nxt = rows_by_path.get(target)
-        if nxt is None or nxt["id"] in seen:
-            break
-        seen.add(nxt["id"])
-        row = nxt
-    return row
+
+def _preview_description(text: Optional[str], max_chars: int = 240) -> str:
+    summary = one_line(text)
+    if len(summary) <= max_chars:
+        return summary
+    return summary[: max_chars - 3].rstrip() + "..."
+
+
+def _useful_snippet(row: Dict[str, Any]) -> Optional[str]:
+    """Return the body match snippet when it adds context beyond the title
+    and description already shown in search results."""
+    snippet = row.get("match_snippet")
+    if not snippet:
+        return None
+    plain = snippet.replace("**", "").strip().lower()
+    if not plain:
+        return None
+    title = one_line(row.get("title")).lower()
+    description = one_line(row.get("description")).lower()
+    default_body = one_line(f"# {title} {description}").lower()
+    if plain in title or plain in description or plain in default_body:
+        return None
+    return snippet
 
 
 def _is_current(row: Dict[str, Any]) -> bool:
@@ -438,34 +454,64 @@ async def search_knowledge(
     concept_type: str = "all",
     limit: int = 20,
     current_only: bool = False,
+    tags: Optional[List[str]] = None,
+    status: Optional[str] = None,
+    verified_only: bool = False,
+    trust_tier: Optional[TrustTier] = None,
+    stale_only: bool = False,
 ) -> str:
     """Full-text search across node titles, descriptions, tags, and bodies,
-    ranked by relevance. Tries an exact match first (every word, as a
-    prefix); a multi-word query that matches nothing falls back to any
-    word matching, so a natural-language query still surfaces the closest
-    results. An empty search_term lists the most recently updated nodes.
+    ranked by weighted BM25 relevance (title > description > tags > body).
+    Tries an exact match first (every word, as a prefix); a multi-word query
+    that matches nothing falls back to any word matching, so a
+    natural-language query still surfaces the closest results. An empty
+    search_term lists the most recently updated nodes matching the filters.
 
-    With current_only=True, only current knowledge is returned (OKF §5.4):
-    a deprecated node is replaced by the node its superseded_by names, and
-    one with no replacement, or with a status Kyo doesn't know, is left out.
-    The answer starts with the total number of matches, before `limit`."""
+    Filters:
+    - `concept_type`: restrict to one type (default "all").
+    - `tags`: require every listed tag to be present on the node.
+    - `status`: restrict to one status (e.g. "draft", "stable", "deprecated").
+    - `verified_only`: only nodes with a current review (Machine-Confirmed or
+      Human-Reviewed).
+    - `trust_tier`: restrict to an exact trust tier ("Unverified",
+      "Machine-Confirmed", or "Human-Reviewed").
+    - `stale_only`: only nodes past `stale_after` or with a malformed
+      `stale_after`.
+    - `current_only`: return only current knowledge (OKF §5.4), replacing
+      deprecated nodes with their `superseded_by` successors and omitting
+      deprecated nodes without a replacement or unknown statuses.
+
+    Results show each node's description and, when the query matched in the
+    body, a short highlighted match snippet. The answer starts with the total
+    number of matches, before `limit`."""
     matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
         search_term=search_term,
+        tags=tags,
+        status=status,
+        include_snippets=bool(search_term.strip()),
     )
     note = ""
     if current_only:
         by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
+        fallback = allows_root_fallback(declared_version(store.bundle_dir()))
         current: List[Dict[str, Any]] = []
         replaced = 0
         for row in matches:
-            final = _superseded(row, by_path)
+            final = _superseded(row, by_path, root_fallback=fallback)
             replaced += final is not row
             if _is_current(final) and all(final["id"] != r["id"] for r in current):
                 current.append(final)
         matches = current
         if replaced:
             note = f" ({replaced} deprecated match(es) replaced by their successors)"
+    if verified_only:
+        matches = [r for r in matches if _tier(r) != "Unverified"]
+    if trust_tier is not None:
+        matches = [r for r in matches if _tier(r) == trust_tier]
+    if stale_only:
+        matches = [r for r in matches if freshness(r.get("stale_after")) != "fresh"]
+
     results = matches[: max(1, limit)]
 
     output = (
@@ -479,15 +525,52 @@ async def search_knowledge(
             "stale": " [Stale]",
             "malformed": " [Stale: bad stale_after]",
         }[state]
-        status = r.get("status", "stable")
-        if status == "deprecated" and r.get("superseded_by"):
-            status += f", superseded by {r['superseded_by']}"
+        row_status = r.get("status", "stable")
+        if row_status == "deprecated" and r.get("superseded_by"):
+            row_status += f", superseded by {r['superseded_by']}"
         output += (
-            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {status})\n"
-            f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n\n"
+            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {row_status})\n"
+            f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
         )
+        description = _preview_description(r.get("description"))
+        if description:
+            output += f"Description: {description}\n"
+        snippet = _useful_snippet(r)
+        if snippet:
+            output += f"Match: {snippet}\n"
+        output += "\n"
 
     return output
+
+
+@kyo_tool(title="Catalogue overview and tags", read_only=True)
+async def catalogue_stats(tag_limit: int = 50) -> str:
+    """Overview of the catalogue: concept and link totals, counts by type,
+    status, trust tier and freshness, and the most-used tags. Useful for
+    discovering the catalogue's taxonomy before searching or creating nodes."""
+    stats = get_catalogue_stats(tag_limit=tag_limit)
+    lines = [
+        f"Catalogue: {store.bundle_dir()}",
+        f"Concepts: {stats['concepts']} | Links: {stats['links']}",
+    ]
+    if stats["types"]:
+        lines.append(f"\nTypes ({len(stats['types'])}):")
+        lines += [f"  - {name}: {count}" for name, count in stats["types"].items()]
+    if stats["statuses"]:
+        lines.append("\nStatuses:")
+        lines += [f"  - {name}: {count}" for name, count in stats["statuses"].items()]
+    lines.append("\nTrust tiers:")
+    lines += [f"  - {name}: {count}" for name, count in stats["trust_tiers"].items()]
+    lines.append("\nFreshness:")
+    lines += [f"  - {name}: {count}" for name, count in stats["freshness"].items()]
+    shown_tags = len(stats["tags"])
+    total_tags = stats["total_tags"]
+    lines.append(f"\nTags ({total_tags} unique; showing {shown_tags}):")
+    if stats["tags"]:
+        lines += [f"  - {tag}: {count}" for tag, count in stats["tags"].items()]
+    else:
+        lines.append("  (none)")
+    return "\n".join(lines)
 
 
 class VerificationConfirmation(BaseModel):

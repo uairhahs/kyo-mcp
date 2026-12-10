@@ -5,8 +5,10 @@ Usage:
     kyo-cli <command> [args]
 
 Commands:
-    search_concepts <query> [--limit N] [--verified-only]
-    query_catalog <query> [--limit N] [--verified-only]   (alias of search_concepts)
+    search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
+                            [--status S] [--trust-tier T] [--stale-only] [--current-only]
+    query_catalog <query> [...]                           (alias of search_concepts)
+    stats [--tag-limit N]
     get_concept <concept_id>
     create_concept <label> <summary> [--content TEXT] [--type TYPE]
     create_link <source_id> <target_id> <link_type>
@@ -42,9 +44,9 @@ import sys
 from typing import Any
 
 from kyo_mcp import store
-from kyo_mcp.common import GENERATOR, new_node_id, now_iso
-from kyo_mcp.database import get_concept_by_id, query_catalog
-from kyo_mcp.okf_schema import OKFConcept, trust_tier
+from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
+from kyo_mcp.database import catalogue_stats, get_concept_by_id, query_catalog
+from kyo_mcp.okf_schema import OKFConcept, is_current_status, trust_tier
 
 
 def _bridge():
@@ -67,8 +69,25 @@ def _load_concept(concept_id: str) -> OKFConcept:
 
 
 def cmd_search_concepts(args: argparse.Namespace) -> Any:
-    """Full-text search over concepts."""
-    results = query_catalog(type_filter=args.type, search_term=" ".join(args.query))
+    """Full-text search over concepts with optional structured filters."""
+    query = " ".join(args.query)
+    results = query_catalog(
+        type_filter=args.type,
+        search_term=query,
+        tags=args.tag,
+        status=args.status,
+        include_snippets=bool(query.strip()),
+    )
+    if args.current_only:
+        by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
+        current = []
+        for row in results:
+            final = store.resolve_superseded(row, by_path)
+            if is_current_status(final.get("status")) and all(
+                final["id"] != r["id"] for r in current
+            ):
+                current.append(final)
+        results = current
     if args.verified_only:
         # Current reviews only: one older than the last change doesn't
         # count (OKF §5.3).
@@ -77,9 +96,25 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
             for r in results
             if trust_tier(r.get("verified"), r.get("generated")) != "Unverified"
         ]
+    if args.trust_tier:
+        results = [
+            r
+            for r in results
+            if trust_tier(r.get("verified"), r.get("generated")) == args.trust_tier
+        ]
+    if args.stale_only:
+        results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
     if args.limit and args.limit > 0:
         results = results[: args.limit]
     return results
+
+
+def cmd_stats(args: argparse.Namespace) -> Any:
+    """Catalogue summary: totals, types, statuses, trust tiers, freshness, and tags."""
+    return {
+        "bundle": str(store.bundle_dir()),
+        **catalogue_stats(tag_limit=args.tag_limit),
+    }
 
 
 def cmd_get_concept(args: argparse.Namespace) -> Any:
@@ -349,7 +384,34 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--limit", type=int, default=10)
         p.add_argument("--verified-only", action="store_true")
         p.add_argument("--type", default=None, help="Only concepts of this type")
+        p.add_argument(
+            "--tag", action="append", default=None, help="Require tag (repeatable)"
+        )
+        p.add_argument("--status", default=None, help="Only concepts with this status")
+        p.add_argument(
+            "--trust-tier",
+            default=None,
+            choices=["Unverified", "Machine-Confirmed", "Human-Reviewed"],
+            help="Only concepts with this trust tier",
+        )
+        p.add_argument(
+            "--stale-only",
+            action="store_true",
+            help="Only concepts past stale_after or with a malformed stale_after",
+        )
+        p.add_argument(
+            "--current-only",
+            action="store_true",
+            help="Current knowledge only, following superseded_by",
+        )
         p.set_defaults(func=cmd_search_concepts)
+
+    p = subparsers.add_parser(
+        "stats",
+        help="Catalogue overview: counts by type, status, trust tier, freshness, and tags",
+    )
+    p.add_argument("--tag-limit", type=int, default=50, help="Top tags to list")
+    p.set_defaults(func=cmd_stats)
 
     p = subparsers.add_parser("get_concept")
     p.add_argument("concept_id")

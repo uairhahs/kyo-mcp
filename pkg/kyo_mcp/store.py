@@ -299,6 +299,33 @@ def _path_fields(row: Dict[str, Any]) -> List[Tuple[str, str]]:
     )
 
 
+def resolve_superseded(
+    row: Dict[str, Any],
+    rows_by_path: Dict[str, Any],
+    db_path: Optional[Path] = None,
+    root_fallback: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Follow `superseded_by` (§5.4) from a deprecated node to its
+    replacement, through a chain of them; the node itself if there's none.
+    Respects the bundle's declared okf_version (§6.2) for root fallback."""
+    if root_fallback is None:
+        root_fallback = allows_root_fallback(declared_version(bundle_dir(db_path)))
+    seen = {row["id"]}
+    while row.get("status") == "deprecated" and row.get("superseded_by"):
+        target = resolve_path_field(
+            str(row["superseded_by"]),
+            row.get("bundle_path") or "",
+            rows_by_path.__contains__,
+            root_fallback,
+        )
+        nxt = rows_by_path.get(target)
+        if nxt is None or nxt["id"] in seen:
+            break
+        seen.add(nxt["id"])
+        row = nxt
+    return row
+
+
 def unresolved_path_fields(
     row: Dict[str, Any], by_path: Dict[str, Any], fallback: bool
 ) -> List[str]:
@@ -883,6 +910,7 @@ __all__ = [
     "add_link",
     "remove_link",
     "read_concept_file",
+    "resolve_superseded",
     "write_file",
     "render_concept",
 ]

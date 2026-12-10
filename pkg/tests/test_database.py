@@ -1,8 +1,10 @@
 """Tests for database operations."""
 
 from kyo_mcp.database import (
+    catalogue_stats,
     create_concept,
     create_link,
+    delete_concept,
     get_all_links,
     get_concept_by_id,
     query_catalog,
@@ -561,3 +563,170 @@ class TestMigrations:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         results = query_catalog(search_term="zebra", db_path=path)
         assert [r["id"] for r in results] == ["legacy"]
+
+    def test_v9_migration_backfills_concept_tags(self, tmp_path):
+        import sqlite3
+
+        from kyo_mcp.database import get_connection
+
+        path = tmp_path / "pre_v9.db"
+        old = sqlite3.connect(path)
+        old.execute(
+            "CREATE TABLE knowledge_concepts (id TEXT PRIMARY KEY, type TEXT NOT NULL, "
+            "title TEXT, description TEXT, resource TEXT, status TEXT DEFAULT 'stable', "
+            "tags TEXT, metadata TEXT, body_text TEXT, "
+            "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        )
+        old.execute(
+            "INSERT INTO knowledge_concepts (id, type, title, tags, metadata) "
+            "VALUES ('tagged-legacy', 'concept', 'Tagged Legacy', "
+            "'[\"alpha\", \"beta\"]', '{}')"
+        )
+        old.commit()
+        old.close()
+
+        get_connection(path)
+        assert [r["id"] for r in query_catalog(tags=["alpha"], db_path=path)] == [
+            "tagged-legacy"
+        ]
+        stats = catalogue_stats(db_path=path)
+        assert stats["tags"] == {"alpha": 1, "beta": 1}
+
+
+class TestSearchRankingAndFilters:
+    def test_bm25_weights_title_above_repeated_body_mentions(self):
+        create_concept(
+            {
+                "id": "body-heavy",
+                "type": "concept",
+                "title": "Unrelated networking notes",
+                "description": "General notes",
+                "tags": [],
+                "status": "stable",
+            },
+            " ".join(["quorum"] * 8) + " mentioned repeatedly in body text.",
+        )
+        create_concept(
+            {
+                "id": "title-hit",
+                "type": "concept",
+                "title": "Quorum sizing rules",
+                "description": "Cluster consensus",
+                "tags": [],
+                "status": "stable",
+            },
+            "Short body without repeating the keyword.",
+        )
+
+        results = query_catalog(search_term="quorum")
+        assert [r["id"] for r in results] == ["title-hit", "body-heavy"]
+
+    def test_include_snippets_highlights_body_matches_only(self):
+        create_concept(
+            {
+                "id": "body-match",
+                "type": "concept",
+                "title": "Key rotation",
+                "description": "Overview",
+                "tags": [],
+                "status": "stable",
+            },
+            "Store the offline yubikey backup in the vault before rotating.",
+        )
+        create_concept(
+            {
+                "id": "title-only",
+                "type": "concept",
+                "title": "Yubikey overview",
+                "description": "Hardware token",
+                "tags": [],
+                "status": "stable",
+            },
+            "Nothing about hardware keys here.",
+        )
+
+        results = {
+            r["id"]: r
+            for r in query_catalog(search_term="yubikey", include_snippets=True)
+        }
+        assert "**yubikey**" in results["body-match"]["match_snippet"].lower()
+        assert results["title-only"]["match_snippet"] is None
+
+    def test_tag_and_status_filters_stay_in_sync(self):
+        create_concept(
+            {
+                "id": "t1",
+                "type": "lesson",
+                "title": "One",
+                "tags": ["security", "release"],
+                "status": "stable",
+            }
+        )
+        create_concept(
+            {
+                "id": "t2",
+                "type": "lesson",
+                "title": "Two",
+                "tags": ["security"],
+                "status": "draft",
+            }
+        )
+        assert [r["id"] for r in query_catalog(tags=["security", "release"])] == ["t1"]
+        assert [r["id"] for r in query_catalog(tags=["security"], status="draft")] == [
+            "t2"
+        ]
+
+        # Updating tags updates concept_tags immediately.
+        create_concept(
+            {
+                "id": "t1",
+                "type": "lesson",
+                "title": "One",
+                "tags": ["ops"],
+                "status": "stable",
+            }
+        )
+        assert query_catalog(tags=["release"]) == []
+        assert [r["id"] for r in query_catalog(tags=["ops"])] == ["t1"]
+
+        delete_concept("t1")
+        assert query_catalog(tags=["ops"]) == []
+
+    def test_catalogue_stats(self):
+        create_concept(
+            {
+                "id": "s1",
+                "type": "lesson",
+                "title": "Verified Fresh",
+                "tags": ["alpha", "beta"],
+                "status": "stable",
+                "stale_after": "2999-01-01",
+                "generated": {"by": "kyo-mcp/0.3.4", "at": "2026-01-01T00:00:00Z"},
+                "verified": [{"by": "human:alice", "at": "2026-01-02T00:00:00Z"}],
+            }
+        )
+        create_concept(
+            {
+                "id": "s2",
+                "type": "concept",
+                "title": "Old Draft",
+                "tags": ["alpha", "gamma"],
+                "status": "draft",
+                "stale_after": "2000-01-01",
+            }
+        )
+        create_link("s1", "s2", "references")
+
+        stats = catalogue_stats(tag_limit=2)
+        assert stats["concepts"] == 2
+        assert stats["links"] == 1
+        assert stats["types"] == {"concept": 1, "lesson": 1}
+        assert stats["statuses"] == {"draft": 1, "stable": 1}
+        assert stats["trust_tiers"] == {
+            "Human-Reviewed": 1,
+            "Machine-Confirmed": 0,
+            "Unverified": 1,
+        }
+        assert stats["freshness"] == {"fresh": 1, "stale": 1, "malformed": 0}
+        assert stats["total_tags"] == 3
+        assert stats["tags"] == {"alpha": 2, "beta": 1}

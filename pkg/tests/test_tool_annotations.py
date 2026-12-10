@@ -10,6 +10,7 @@ READ_ONLY = {
     "get_node_links",
     "find_path",
     "search_knowledge",
+    "catalogue_stats",
     "get_node_trust_status",
     "check_hindsight_sync_status",
     "recall_from_hindsight",
