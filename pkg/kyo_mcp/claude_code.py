@@ -25,10 +25,11 @@ import yaml
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.bundle_format import slugify
-from kyo_mcp.common import now_iso, parse_instant
-from kyo_mcp.okf_schema import is_current_status
+from kyo_mcp.common import freshness, now_iso, parse_instant
+from kyo_mcp.okf_schema import is_current_status, parse_frontmatter, trust_tier
 
 MEMORY_TAG = "claude-memory"
+GLOBAL_TAG = "global"
 MEMORY_TYPES = {"user", "feedback", "project", "reference"}
 LINK_RELATION = "references"
 _WIKILINK = re.compile(r"\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]")
@@ -116,16 +117,11 @@ def _index_titles(memory_dir: Path) -> Dict[str, str]:
 
 
 def _split(text: str) -> Tuple[Dict[str, Any], str]:
-    if text.startswith("---"):
-        parts = text.split("\n---", 1)
-        if len(parts) == 2:
-            try:
-                meta = yaml.safe_load(parts[0][3:]) or {}
-            except yaml.YAMLError:
-                meta = {}
-            if isinstance(meta, dict):
-                return meta, parts[1].split("\n", 1)[1] if "\n" in parts[1] else ""
-    return {}, text
+    try:
+        meta, body = parse_frontmatter(text)
+    except yaml.YAMLError:
+        return {}, text
+    return (meta if isinstance(meta, dict) else {}), body
 
 
 def read_memories(memory_dir: Path) -> List[Dict[str, Any]]:
@@ -178,6 +174,7 @@ def import_memory(
     memory_dirs: Optional[Iterable["str | Path"]] = None,
     project: Optional[str] = None,
     dry_run: bool = False,
+    update: bool = False,
     db_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Import Claude Code memory folders (default: every project's) into
@@ -185,8 +182,9 @@ def import_memory(
     feedback, project, reference; "memory" when it has none), tagged
     `claude-memory` and with its project's name (`project` overrides it,
     for a single folder). `[[name]]` references become `references` links.
-    The memory files are only read. A memory already imported is skipped,
-    so this can be run again as memory grows."""
+    The memory files are only read. A memory already imported is skipped
+    unless `update=True`, in which case edited memories update their
+    existing concepts."""
     dirs = (
         [Path(d).expanduser() for d in memory_dirs]
         if memory_dirs
@@ -194,6 +192,7 @@ def import_memory(
     )
     report: Dict[str, Any] = {
         "created": [],
+        "updated": [],
         "existing": 0,
         "duplicates": [],
         "links": 0,
@@ -238,8 +237,40 @@ def import_memory(
     with store.locked(db_path):
         store.refresh(db_path)
         for memory in parsed:
-            if db.get_concept_by_id(memory["id"], db_path=db_path):
-                report["existing"] += 1
+            existing = db.get_concept_by_id(memory["id"], db_path=db_path)
+            if existing:
+                if not update:
+                    report["existing"] += 1
+                    continue
+                changed = (
+                    existing.get("title") != memory["title"]
+                    or (existing.get("description") or "") != memory["description"]
+                    or existing.get("type") != memory["type"]
+                    or (existing.get("body_text") or "").strip()
+                    != memory["body"].strip()
+                )
+                if not changed:
+                    report["existing"] += 1
+                    continue
+                report["updated"].append(
+                    {
+                        "id": memory["id"],
+                        "title": memory["title"],
+                        "type": memory["type"],
+                    }
+                )
+                if not dry_run:
+                    store.update_concept(
+                        memory["id"],
+                        {
+                            "title": memory["title"],
+                            "description": memory["description"] or None,
+                            "type": memory["type"],
+                            "generated": {"by": "claude-code", "at": memory["at"]},
+                        },
+                        body=memory["body"],
+                        db_path=db_path,
+                    )
                 continue
             report["created"].append(
                 {"id": memory["id"], "title": memory["title"], "type": memory["type"]}
@@ -316,25 +347,67 @@ def _project_root(cwd: Path) -> Path:
     return cwd
 
 
+def _format_concept_line(row: Dict[str, Any]) -> str:
+    badges: List[str] = []
+    tier = trust_tier(row.get("verified"), row.get("generated"))
+    if tier != "Unverified":
+        badges.append(f"[{tier}]")
+    if freshness(row.get("stale_after")) != "fresh":
+        badges.append("[Stale]")
+    prefix = (" ".join(badges) + " ") if badges else ""
+    summary = row.get("description") or ""
+    return f"- {prefix}{row.get('title')} ({row.get('type')}, `{row['id']}`)" + (
+        f": {summary}" if summary else ""
+    )
+
+
+def _pick_current(
+    rows: Iterable[Dict[str, Any]],
+    by_path: Dict[str, Dict[str, Any]],
+    picked: Dict[str, Dict[str, Any]],
+    db_path: Optional[Path] = None,
+) -> None:
+    for row in rows:
+        final = store.resolve_superseded(row, by_path, db_path=db_path)
+        if is_current_status(final.get("status")):
+            picked.setdefault(final["id"], final)
+
+
 def session_context(
     cwd: "str | Path",
     replace_memory: bool = False,
     limit: int = 12,
+    include_global: bool = True,
     db_path: Optional[Path] = None,
 ) -> str:
-    """What the SessionStart hook adds to a session: how to use Kyo, and
-    the current concepts about this project (tagged with its name first,
-    then full-text matches for it), one line each."""
+    """What the SessionStart hook adds to a session: how to use Kyo, the
+    current concepts about this project (tagged with its name first, then
+    full-text matches, following `superseded_by` for deprecated matches),
+    and cross-project `global`-tagged or `user`-type concepts."""
     name = _project_root(Path(cwd).expanduser().resolve()).name
     tag = project_tag(name)
+    all_meta = db.query_catalog(db_path=db_path, include_body=False)
+    by_path = {r["bundle_path"]: r for r in all_meta if r.get("bundle_path")}
+
     picked: Dict[str, Dict[str, Any]] = {}
-    for row in db.query_catalog(db_path=db_path):
-        if tag in (row.get("tags") or []) and is_current_status(row.get("status")):
-            picked.setdefault(row["id"], row)
+    _pick_current(
+        db.query_catalog(tags=[tag], db_path=db_path, include_body=False),
+        by_path,
+        picked,
+        db_path=db_path,
+    )
     if len(picked) < limit and name:
-        for row in db.query_catalog(search_term=name, db_path=db_path, limit=limit * 2):
-            if is_current_status(row.get("status")):
-                picked.setdefault(row["id"], row)
+        _pick_current(
+            db.query_catalog(
+                search_term=name,
+                db_path=db_path,
+                limit=limit * 2,
+                include_body=False,
+            ),
+            by_path,
+            picked,
+            db_path=db_path,
+        )
     rows = list(picked.values())
     lines = [(REPLACE_NOTE if replace_memory else OVERLAP_NOTE).format(tag=tag)]
     if rows:
@@ -345,17 +418,43 @@ def session_context(
             f"Kyo concepts about {name} ({len(shown)} shown{more}; read one "
             "with mcp__kyo__get_kyo_node):"
         )
-        for row in shown:
-            summary = row.get("description") or ""
-            lines.append(
-                f"- {row.get('title')} ({row.get('type')}, `{row['id']}`)"
-                + (f": {summary}" if summary else "")
+        lines.extend(_format_concept_line(row) for row in shown)
+
+    if include_global:
+        global_picked: Dict[str, Dict[str, Any]] = {}
+        _pick_current(
+            db.query_catalog(tags=[GLOBAL_TAG], db_path=db_path, include_body=False),
+            by_path,
+            global_picked,
+            db_path=db_path,
+        )
+        _pick_current(
+            db.query_catalog(type_filter="user", db_path=db_path, include_body=False),
+            by_path,
+            global_picked,
+            db_path=db_path,
+        )
+        global_rows = [r for rid, r in global_picked.items() if rid not in picked]
+        if global_rows:
+            shown_global = global_rows[:limit]
+            more_global = (
+                f", {len(global_rows) - limit} more by search"
+                if len(global_rows) > limit
+                else ""
             )
+            lines.append("")
+            lines.append(
+                f"Global Kyo concepts ({len(shown_global)} shown{more_global}):"
+            )
+            lines.extend(_format_concept_line(row) for row in shown_global)
     return "\n".join(lines)
 
 
 def session_start_hook(
-    stdin_text: str, replace_memory: bool = False, limit: int = 12
+    stdin_text: str,
+    replace_memory: bool = False,
+    limit: int = 12,
+    include_global: bool = True,
 ) -> str:
     """The JSON a Claude Code SessionStart hook prints: the session's
     context as additionalContext. The hook input's `cwd` names the
@@ -369,7 +468,10 @@ def session_start_hook(
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": session_context(
-                    cwd, replace_memory=replace_memory, limit=limit
+                    cwd,
+                    replace_memory=replace_memory,
+                    limit=limit,
+                    include_global=include_global,
                 ),
             }
         }
