@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.4" src="https://img.shields.io/badge/version-0.3.4-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.5" src="https://img.shields.io/badge/version-0.3.5-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -117,9 +117,12 @@ when to search Kyo, what is worth recording, and how to write a concept
 well. Copy or link its folder into your client's skills directory, such as
 `~/.claude/skills/kyo` for Claude Code.
 
-Nothing else needs to be running. Hindsight is opt-in: until
-`HINDSIGHT_API_BASE_URL` is set, its tools aren't offered, and syncing and
-deleting leave it out (see [Hindsight](#hindsight)).
+Nothing else needs to be running. Both memory bridges are opt-in:
+Hindsight is off until `HINDSIGHT_API_BASE_URL` is set (see
+[Hindsight](#hindsight)), and Mnemosyne is an optional extra
+(`uv tool install "kyo-mcp[mnemosyne]"` or
+`uvx --with mnemosyne-memory kyo-mcp`). Tools for unconfigured or
+uninstalled memory systems aren't offered.
 
 ## Claude Code
 
@@ -184,7 +187,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.4
+  by: kyo-mcp/0.3.5
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -242,9 +245,9 @@ not as successful results containing error text.
 
 | Tool                 | What it does                                                                                                     |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`                     |
+| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`         |
 | `get_kyo_node`       | The node's file as stored, or Turtle RDF                                                                         |
-| `update_kyo_node`    | Change some fields; `""` clears one. Content changes refresh `generated`                                         |
+| `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. Content changes refresh `generated`   |
 | `delete_kyo_node`    | Delete a node, its links and its synced memories                                                                 |
 | `search_knowledge`   | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only` |
 | `catalogue_stats`    | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags         |
@@ -275,8 +278,10 @@ not as successful results containing error text.
 | `import_okf_bundle`   | Copy any OKF bundle's concepts and assets into the catalogue, byte for byte |
 | `validate_okf_bundle` | Run the specification's validator on a directory                            |
 
-**Memory systems** (optional; the Hindsight tools are offered only when
-`HINDSIGHT_API_BASE_URL` is set)
+**Memory systems** (optional; Hindsight tools are offered only when
+`HINDSIGHT_API_BASE_URL` is set, `sync_to_mnemosyne` only when
+`kyo-mcp[mnemosyne]` is installed, and `sync_all_to_memory_systems` when at
+least one is available)
 
 | Tool                          | What it does                                                                  |
 | ----------------------------- | ----------------------------------------------------------------------------- |
@@ -301,7 +306,16 @@ search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
 stats [--tag-limit N]
 get_concept <id>
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
+               [--source S] [--status S] [--stale-after D] [--superseded-by ID]
+               [--resource-uri URI]
+update_concept <id> [--title T] [--summary D] [--content TEXT] [--type T]
+               [--tag T | --clear-tags] [--status S] [--resource-uri URI]
+               [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
 create_link <source> <target> <relation>
+delete_link <source> <target> [--relation REL]   (alias: unlink_concepts)
+get_links <id> [--direction in|out|both]
+find_path <source> <target> [--undirected]
+trust_status <id>
 verify_concept <id> [--by NAME]
 delete_concept <id> [--local-only]
 refresh [--allow-mass-removal]
@@ -311,8 +325,8 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
-import_claude_memory [memory_dir ...] [--project NAME] [--dry-run]
-hook session-start [--replace-memory] [--limit N]
+import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
+hook session-start [--replace-memory] [--limit N] [--no-global]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]

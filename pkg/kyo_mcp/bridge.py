@@ -14,9 +14,12 @@ Usage:
 """
 
 import asyncio
+import contextvars
 import hashlib
+import importlib.util
 import logging
 import os
+import sys
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -58,6 +61,16 @@ def _content_hash(content: str) -> str:
     every node on every call regardless of whether anything actually
     changed."""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def mnemosyne_content(concept: OKFConcept, body: Optional[str]) -> str:
+    """The text stored in Mnemosyne for a concept: its title and description,
+    plus its markdown body when it adds detail beyond the default body."""
+    content = f"{concept.title}: {concept.description or ''}"
+    text = strip_links_block(body or "").strip()
+    if text and text != concept.default_body().strip():
+        content += f"\n\n{text}"
+    return content
 
 
 def hindsight_content(concept: OKFConcept, body: Optional[str]) -> str:
@@ -165,6 +178,24 @@ HINDSIGHT_NOT_CONFIGURED = (
     "API (such as http://localhost:8888) to use it"
 )
 
+MNEMOSYNE_NOT_INSTALLED = (
+    "Mnemosyne isn't installed: install the optional extra "
+    "`kyo-mcp[mnemosyne]` (or `uvx --with mnemosyne-memory kyo-mcp`) to use it"
+)
+
+# Per-coroutine error sink used by sync_all_concepts so concurrent sync tasks
+# never clobber each other's error messages on a shared BridgeLayer instance.
+_task_errors: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
+    "_task_errors", default=None
+)
+
+
+def mnemosyne_available() -> bool:
+    """Whether the optional `mnemosyne-memory` package is importable."""
+    if "mnemosyne" in sys.modules:
+        return sys.modules["mnemosyne"] is not None
+    return importlib.util.find_spec("mnemosyne") is not None
+
 
 def hindsight_configured() -> bool:
     """Whether Hindsight is in use: HINDSIGHT_API_BASE_URL is set. Kyo is
@@ -193,7 +224,6 @@ class BridgeLayer:
 
     Attributes:
         db_path: Path to the SQLite database
-        mnemosyne_config: Configuration for Mnemosyne integration
         hindsight_url: URL for Hindsight API (default: $HINDSIGHT_API_BASE_URL);
             None when unset, and then Hindsight is not used at all
         hindsight_namespace / hindsight_bank: where memories are stored
@@ -205,7 +235,6 @@ class BridgeLayer:
     def __init__(
         self,
         db_path: Optional[str] = None,
-        mnemosyne_config: Optional[Dict[str, Any]] = None,
         hindsight_url: Optional[str] = None,
         hindsight_api_key: Optional[str] = None,
         hindsight_namespace: Optional[str] = None,
@@ -218,7 +247,6 @@ class BridgeLayer:
                 database.py resolves to its configured default. Pass it by
                 keyword to every database call: query_catalog's first
                 positional parameter is type_filter, not db_path.
-            mnemosyne_config: Configuration for Mnemosyne integration
             hindsight_url: URL for Hindsight API. Defaults to the
                 HINDSIGHT_API_BASE_URL env var. With neither, Hindsight is
                 off: its calls fail with HindsightNotConfigured, and full
@@ -234,7 +262,6 @@ class BridgeLayer:
                 HINDSIGHT_BANK env var, then "kyo".
         """
         self.db_path = db_path
-        self.mnemosyne_config = mnemosyne_config or {}
         self.hindsight_url: Optional[str] = (
             hindsight_url or os.environ.get("HINDSIGHT_API_BASE_URL", "")
         ).strip().rstrip("/") or None
@@ -300,23 +327,51 @@ class BridgeLayer:
 
     def _fail(self, message: str) -> None:
         self.last_error = message
+        sink = _task_errors.get()
+        if sink is not None:
+            sink.append(message)
         logger.error(message)
 
-    async def sync_concept_to_mnemosyne(self, concept: OKFConcept) -> bool:
+    async def sync_concept_to_mnemosyne(
+        self, concept: OKFConcept, body: Optional[str] = None
+    ) -> bool:
         """Sync an OKF concept to Mnemosyne for spaced repetition.
+
+        Retired concepts (deprecated or unknown status, §5.4) are removed from
+        Mnemosyne if previously synced and otherwise skipped, so retired
+        knowledge is not drilled in spaced repetition.
 
         Args:
             concept: The OKF concept to sync
+            body: its markdown body; read from the catalogue when omitted
 
         Returns:
             True if sync was successful, False otherwise
         """
         try:
+            if not is_current_status(concept.status):
+                previous_id = get_mnemosyne_memory_id(concept.id, db_path=self.db_path)
+                if not previous_id:
+                    return True
+                try:
+                    from mnemosyne import forget
+                except ImportError:
+                    self._fail(MNEMOSYNE_NOT_INSTALLED)
+                    return False
+                await asyncio.to_thread(forget, previous_id)
+                set_mnemosyne_memory_id(concept.id, None, db_path=self.db_path)
+                set_sync_hash(concept.id, "mnemosyne", None, db_path=self.db_path)
+                logger.info(f"Removed retired concept {concept.id} from Mnemosyne")
+                return True
+
+            if body is None:
+                row = get_concept_by_id(concept.id, db_path=self.db_path) or {}
+                body = row.get("body_text")
             # mnemosyne.remember()'s first argument must be a plain string:
             # it calls content.encode() internally, so passing a
             # structured dict here raises an AttributeError. Structured
             # fields belong in the separate `metadata` parameter.
-            content = f"{concept.title}: {concept.description or ''}"
+            content = mnemosyne_content(concept, body)
 
             # Skip if this exact content was already synced, rather than
             # storing a duplicate memory on every sync_all call.
@@ -329,7 +384,11 @@ class BridgeLayer:
 
             # Imported only once there is something to sync: the import
             # alone takes ~0.6s, which an unchanged concept shouldn't pay.
-            from mnemosyne import forget, remember
+            try:
+                from mnemosyne import forget, remember
+            except ImportError:
+                self._fail(MNEMOSYNE_NOT_INSTALLED)
+                return False
 
             # remember() is synchronous and may do disk or model work, so
             # it runs in a worker thread to keep the event loop free.
@@ -611,7 +670,14 @@ class BridgeLayer:
             result["mnemosyne"] = "untracked"
             return result
         try:
-            from mnemosyne import forget
+            try:
+                from mnemosyne import forget
+            except ImportError:
+                self._fail(
+                    f"{node_id} was synced to Mnemosyne, but mnemosyne-memory "
+                    "isn't installed, so its memory there can't be removed"
+                )
+                return result
 
             forgotten = await asyncio.to_thread(forget, memory_id)
             result["mnemosyne"] = "deleted" if forgotten else "not_found"
@@ -1076,9 +1142,11 @@ class BridgeLayer:
             removed outside the delete tool, see process_pending_deletions)
         """
         hindsight = self.hindsight_enabled
+        mnemosyne = mnemosyne_available()
         stats: Dict[str, Any] = {
             "total": 0,
             "hindsight": "configured" if hindsight else "not_configured",
+            "mnemosyne": "installed" if mnemosyne else "not_installed",
             "mnemosyne_success": 0,
             "hindsight_success": 0,
             "hindsight_completed": 0,
@@ -1089,6 +1157,7 @@ class BridgeLayer:
             "hindsight_orphan_ids": [],
             "deletions_completed": 0,
             "deletions_failed": 0,
+            "errors": [],
         }
         try:
             rows = query_catalog(db_path=self.db_path)
@@ -1103,6 +1172,7 @@ class BridgeLayer:
                     stats["deletions_completed"] = deletions["completed"]
                     stats["deletions_failed"] = deletions["failed"]
                     deletion_error = self.last_error
+                    self.last_error = None
 
                     pending = (
                         list_pending_hindsight_operations(db_path=self.db_path)
@@ -1120,32 +1190,95 @@ class BridgeLayer:
                         await self._find_hindsight_orphans(concepts, stats)
 
                     # Hindsight submissions are independent network calls,
-                    # so they run concurrently. Mnemosyne's remember() runs
-                    # in a worker thread and isn't known to be thread-safe,
-                    # so those calls go one at a time alongside.
-                    async def mnemosyne_all() -> int:
-                        ok = 0
-                        for concept in concepts:
-                            ok += await self.sync_concept_to_mnemosyne(concept)
-                        return ok
+                    # so they run concurrently. Each coroutine binds its own
+                    # ContextVar error sink so concurrent failures never
+                    # overwrite one another. Mnemosyne's remember() runs in a
+                    # worker thread and isn't known to be thread-safe, so
+                    # those calls go one at a time alongside.
+                    async def run_mnemosyne(
+                        concept: OKFConcept, body: str
+                    ) -> tuple[bool, Optional[Dict[str, str]]]:
+                        sink: List[str] = []
+                        token = _task_errors.set(sink)
+                        try:
+                            ok = await self.sync_concept_to_mnemosyne(concept, body)
+                        finally:
+                            _task_errors.reset(token)
+                        if ok:
+                            return True, None
+                        return False, {
+                            "node_id": concept.id,
+                            "system": "mnemosyne",
+                            "error": sink[-1] if sink else "Mnemosyne sync failed",
+                        }
 
-                    mnemosyne_ok, hindsight_results = await asyncio.gather(
+                    async def run_hindsight(
+                        concept: OKFConcept, body: str
+                    ) -> tuple[bool, Optional[Dict[str, str]]]:
+                        sink: List[str] = []
+                        token = _task_errors.set(sink)
+                        try:
+                            ok = await self.sync_concept_to_hindsight(concept, body)
+                        finally:
+                            _task_errors.reset(token)
+                        if ok:
+                            return True, None
+                        return False, {
+                            "node_id": concept.id,
+                            "system": "hindsight",
+                            "error": sink[-1] if sink else "Hindsight sync failed",
+                        }
+
+                    async def mnemosyne_all() -> (
+                        List[tuple[bool, Optional[Dict[str, str]]]]
+                    ):
+                        if not mnemosyne:
+                            return []
+                        out = []
+                        for c, body in zip(concepts, bodies, strict=True):
+                            out.append(await run_mnemosyne(c, body))
+                        return out
+
+                    mnemosyne_results, hindsight_results = await asyncio.gather(
                         mnemosyne_all(),
                         self._gather_limited(
                             [
-                                self.sync_concept_to_hindsight(c, body)
+                                run_hindsight(c, body)
                                 for c, body in zip(concepts, bodies, strict=True)
                             ]
                             if hindsight
                             else []
                         ),
                     )
-                    stats["mnemosyne_success"] = mnemosyne_ok
-                    stats["hindsight_success"] = sum(hindsight_results)
+                    stats["mnemosyne_success"] = sum(ok for ok, _ in mnemosyne_results)
+                    stats["hindsight_success"] = sum(ok for ok, _ in hindsight_results)
+                    errors = [
+                        err
+                        for _, err in (*mnemosyne_results, *hindsight_results)
+                        if err is not None
+                    ]
+                    stats["errors"] = errors
                 finally:
                     self._client = None
-            # Keep a deletion failure visible if nothing later replaced it.
-            self.last_error = self.last_error or deletion_error
+
+            if stats["errors"]:
+                if len(stats["errors"]) == 1:
+                    self.last_error = stats["errors"][0]["error"]
+                else:
+                    ids = ", ".join(
+                        f"{e['node_id']} ({e['system']})" for e in stats["errors"][:5]
+                    )
+                    more = (
+                        f" and {len(stats['errors']) - 5} more"
+                        if len(stats["errors"]) > 5
+                        else ""
+                    )
+                    self.last_error = (
+                        f"{len(stats['errors'])} sync failure(s): {ids}{more}"
+                    )
+            else:
+                # Keep a deletion failure visible if nothing later replaced it.
+                self.last_error = deletion_error
 
             logger.info(
                 f"Synced {stats['total']} concepts: {stats['mnemosyne_success']} to "

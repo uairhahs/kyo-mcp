@@ -90,6 +90,41 @@ async def test_client_without_elicitation_points_to_the_cli(mode):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_missing_node_fails_without_prompting(mode):
+    called = False
+
+    async def callback(context, params):
+        nonlocal called
+        called = True
+        return types.ElicitResult(
+            action="accept", content={"reviewed": True, "reviewer": "alice"}
+        )
+
+    async with Client(mcp, elicitation_callback=callback, mode=mode) as client:
+        result = await client.call_tool("verify_kyo_node", {"node_id": "kyo-missing"})
+    assert result.is_error
+    assert "not found" in _text(result)
+    assert called is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_externally_added_file_shows_title_in_prompt(mode):
+    file = store.bundle_dir() / "concept" / "external.md"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        "---\ntype: concept\ntitle: External Guide\nx-kyo-id: kyo-ext\n---\nBody\n",
+        encoding="utf-8",
+    )
+    callback = _answer("accept", reviewed=True, reviewer="alice")
+    async with Client(mcp, elicitation_callback=callback, mode=mode) as client:
+        result = await client.call_tool("verify_kyo_node", {"node_id": "kyo-ext"})
+    assert not result.is_error, _text(result)
+    assert "External Guide" in callback.message
+
+
+@pytest.mark.asyncio
 async def test_cli_verify_concept(capsys, monkeypatch):
     assert await cli_run(["verify_concept", "kyo-a", "--by", "human:bob"]) == 0
     assert json.loads(capsys.readouterr().out)["by"] == "human:bob"

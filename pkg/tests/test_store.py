@@ -408,3 +408,56 @@ def test_an_index_without_a_record_adopts_its_bundle():
     record.unlink()
     store.refresh()
     assert record.read_text().strip() == str(store.bundle_dir())
+
+
+def test_noop_refresh_does_not_rewrite_bundle_root_record():
+    save("kyo-a", "Alpha")
+    record = store._root_record(None)
+    os.utime(record, (1_000_000_000, 1_000_000_000))
+    before = record.stat().st_mtime_ns
+    store.refresh()
+    assert record.stat().st_mtime_ns == before
+
+
+def test_in_place_edit_rebuilds_only_edited_links(monkeypatch):
+    save("kyo-a", "Alpha")
+    save("kyo-b", "Beta")
+    save("kyo-c", "Gamma")
+    store.add_link("kyo-a", "kyo-b", "references")
+
+    seen_scopes = []
+    real_rebuild = store._rebuild_links
+
+    def spy(db_path, changed_ids=None):
+        seen_scopes.append(changed_ids)
+        return real_rebuild(db_path, changed_ids=changed_ids)
+
+    monkeypatch.setattr(store, "_rebuild_links", spy)
+    path = file_of("kyo-c")
+    edit(path, path.read_text() + "\nSee [Beta](./beta.md).\n")
+    store.refresh()
+    assert seen_scopes == [{"kyo-c"}]
+    assert [link["target_id"] for link in db.get_links("kyo-a", "out")] == ["kyo-b"]
+    assert [link["target_id"] for link in db.get_links("kyo-c", "out")] == ["kyo-b"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_writes_run_single_refresh(monkeypatch):
+    from kyo_mcp.mcp_server import create_kyo_node, update_kyo_node
+
+    calls = 0
+    real_refresh = store.refresh
+
+    def count_refresh(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_refresh(*args, **kwargs)
+
+    monkeypatch.setattr(store, "refresh", count_refresh)
+    created = await create_kyo_node(title="Once", description="d")
+    node_id = created.split("Node created successfully: ")[1].split(" ")[0]
+    assert calls == 1
+
+    calls = 0
+    await update_kyo_node(node_id, title="Twice")
+    assert calls == 1

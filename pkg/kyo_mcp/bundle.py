@@ -153,28 +153,31 @@ def export_bundle(
         _clear_previous_export(out)
     out.mkdir(parents=True, exist_ok=True)
 
-    store.refresh(db_path)
-    rows = {
-        r["bundle_path"]: r
-        for r in db.query_catalog(db_path=db_path)
-        if r.get("bundle_path")
-    }
-    written: List[str] = []
-    by_dir: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
-    for file, path in concept_files(source):
-        if path not in rows:
-            continue  # failed to parse, so not part of the catalogue
-        target = out / f"{path}.md"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(file.read_bytes())
-        written.append(f"{path}.md")
-        by_dir.setdefault(posixpath.dirname(path), []).append((path, rows[path]))
+    with store.locked(db_path):
+        store.refresh(db_path)
+        rows = {
+            r["bundle_path"]: r
+            for r in db.query_catalog(db_path=db_path)
+            if r.get("bundle_path")
+        }
+        written: List[str] = []
+        by_dir: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
+        for file, path in concept_files(source):
+            if path not in rows:
+                continue  # failed to parse, so not part of the catalogue
+            target = out / f"{path}.md"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(file.read_bytes())
+            written.append(f"{path}.md")
+            by_dir.setdefault(posixpath.dirname(path), []).append((path, rows[path]))
 
-    for file, path in asset_files(source):
-        target = out / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(file.read_bytes())
-        written.append(path)
+        for file, path in asset_files(source):
+            target = out / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(file.read_bytes())
+            written.append(path)
+
+        bundle_meta = root_metadata(source)
 
     directories: Set[str] = {""}
     for path in written:
@@ -190,7 +193,7 @@ def export_bundle(
         )
         index = out / directory / "index.md"
         index.parent.mkdir(parents=True, exist_ok=True)
-        metadata = root_metadata(source) if directory == "" else None
+        metadata = bundle_meta if directory == "" else None
         index.write_text(
             _index_document(directory, by_dir.get(directory, []), subdirs, metadata),
             encoding="utf-8",

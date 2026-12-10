@@ -25,7 +25,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
 from kyo_mcp import store
-from kyo_mcp.bridge import BridgeLayer, hindsight_configured
+from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import allows_root_fallback, declared_version, one_line
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
@@ -51,7 +51,7 @@ from kyo_mcp.okf_schema import (
     is_current_status,
 )
 from kyo_mcp.okf_schema import trust_tier as compute_trust_tier
-from kyo_mcp.ontology import export_to_rdf_turtle
+from kyo_mcp.ontology import OntologyAnnotation, export_to_rdf_turtle
 from mcp.server.elicitation import (
     AcceptedElicitation,
     CancelledElicitation,
@@ -61,7 +61,7 @@ from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
@@ -120,7 +120,7 @@ def build_graph(db_path: Optional[Path] = None) -> nx.MultiDiGraph:
     """Build a fresh directed graph of every concept and link. A multigraph,
     since two nodes can be linked by several relation types."""
     graph = nx.MultiDiGraph()
-    for node in query_catalog(db_path=db_path):
+    for node in query_catalog(db_path=db_path, include_body=False):
         graph.add_node(node["id"], title=node.get("title"), type=node["type"])
     for link in get_all_links(db_path=db_path):
         graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
@@ -186,7 +186,28 @@ def _is_current(row: Dict[str, Any]) -> bool:
     return is_current_status(row.get("status"))
 
 
-@kyo_tool(title="Create a node")
+def _parse_sources(sources: List[Dict[str, Any]]) -> List[ProvenanceSource]:
+    parsed: List[ProvenanceSource] = []
+    for entry in sources:
+        if not isinstance(entry, dict):
+            raise ToolError("Each source must be a mapping with at least 'resource'.")
+        try:
+            parsed.append(ProvenanceSource(**entry))
+        except ValidationError as e:
+            raise ToolError(f"Invalid source entry: {e}") from e
+    return parsed
+
+
+def _parse_ontology(ontology: Dict[str, Any]) -> Optional[OntologyAnnotation]:
+    if not ontology:
+        return None
+    try:
+        return OntologyAnnotation.model_validate(ontology)
+    except ValidationError as e:
+        raise ToolError(f"Invalid ontology annotation: {e}") from e
+
+
+@mcp.tool(title="Create a node", annotations=_annotations("Create a node"))
 async def create_kyo_node(
     title: str,
     description: str,
@@ -195,9 +216,10 @@ async def create_kyo_node(
     tags: Optional[list[str]] = None,
     status: ConceptStatus = "stable",
     stale_after: Optional[str] = None,
-    sources: Optional[List[Dict]] = None,
+    sources: Optional[List[Dict[str, Any]]] = None,
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
+    ontology: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Create a new knowledge node in the Kyo Knowledge Catalogue, stored as
     an OKF v0.3 concept file.
@@ -208,32 +230,45 @@ async def create_kyo_node(
     again: an RFC 3339 date-time with an offset, or a date (OKF §5).
     `body` is the node's markdown body; a minimal one is generated from the
     title and description when omitted. `superseded_by` is the id of the
-    node that replaces this one, with status "deprecated".
+    node that replaces this one, with status "deprecated". `ontology` sets
+    `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
+    `in_scheme`).
     """
-    replacement = _replacement_path("", superseded_by) if superseded_by else None
-    okf_schema = OKFConcept(
-        id=new_node_id(),
-        type=concept_type,
-        title=title,
-        description=description,
-        resource={"uri": resource_uri} if resource_uri else None,
-        tags=tags or [],
-        status=status,
-        superseded_by=replacement,
-        stale_after=stale_after,
-        generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
-        verified=None,  # Explicitly unverified on creation
-        sources=[ProvenanceSource(**s) for s in (sources or [])],
-    )
-    markdown_body = body or f"# {title}\n\n{description}\n"
+    parsed_sources = _parse_sources(sources) if sources else []
+    parsed_ontology = _parse_ontology(ontology) if ontology is not None else None
 
-    # create=True: an id collision must fail, never overwrite.
-    saved = await _blocking(
-        store.save_concept,
-        okf_schema.model_dump(mode="python"),
-        markdown_body,
-        create=True,
-    )
+    def _create() -> tuple[OKFConcept, Dict[str, Any]]:
+        with store.locked():
+            store.refresh()
+            replacement = (
+                _replacement_path("", superseded_by) if superseded_by else None
+            )
+            okf_schema = OKFConcept(
+                id=new_node_id(),
+                type=concept_type,
+                title=title,
+                description=description,
+                resource={"uri": resource_uri} if resource_uri else None,
+                tags=tags or [],
+                status=status,
+                superseded_by=replacement,
+                stale_after=stale_after,
+                generated=GeneratedInfo(by=GENERATOR, at=now_iso()),
+                verified=None,  # Explicitly unverified on creation
+                sources=parsed_sources,
+                ontology=parsed_ontology,
+            )
+            markdown_body = body or f"# {title}\n\n{description}\n"
+            # create=True: an id collision must fail, never overwrite.
+            saved = store.save_concept(
+                okf_schema.model_dump(mode="python"),
+                markdown_body,
+                create=True,
+                _refresh=False,
+            )
+            return okf_schema, saved
+
+    okf_schema, saved = await _blocking(_create)
     file = store.concept_file(saved["bundle_path"])
     return (
         f"Node created successfully: {okf_schema.id} ({okf_schema.title}) | "
@@ -273,7 +308,10 @@ async def get_kyo_node(
     return output
 
 
-@kyo_tool(title="Update a node", destructive=True, idempotent=True)
+@mcp.tool(
+    title="Update a node",
+    annotations=_annotations("Update a node", destructive=True, idempotent=True),
+)
 async def update_kyo_node(
     node_id: str,
     title: Optional[str] = None,
@@ -285,19 +323,22 @@ async def update_kyo_node(
     stale_after: Optional[str] = None,
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
+    sources: Optional[List[Dict[str, Any]]] = None,
+    ontology: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
-    remove it, and an empty list for tags to remove them all. To retire a
-    node, set status "deprecated" and superseded_by to the id of the node
-    that replaces it (OKF §5.4).
+    remove it, an empty list for tags or sources to remove them all, and an
+    empty mapping `{}` for ontology to remove it. To retire a node, set
+    status "deprecated" and superseded_by to the id of the node that
+    replaces it (OKF §5.4).
 
     Changing the content (title, description, type or body) refreshes the
     `generated` stamp, and a review made before it no longer counts toward
     the trust tier (OKF §5.3). Changing only tags, status, resource,
-    stale_after or superseded_by keeps both. Verification history is kept.
+    stale_after, superseded_by, sources or ontology keeps both. Verification
+    history is kept.
     """
-    _require_node(node_id)
     requested = {
         "title": title,
         "description": description,
@@ -306,24 +347,44 @@ async def update_kyo_node(
         "status": status,
     }
     changes: Dict[str, Any] = {k: v for k, v in requested.items() if v is not None}
-    # None leaves these unchanged; "" clears them.
+    # None leaves these unchanged; "" / [] / {} clears them.
     if resource_uri is not None:
         changes["resource"] = {"uri": resource_uri} if resource_uri else None
     if stale_after is not None:
         changes["stale_after"] = stale_after or None
-    if superseded_by is not None:
-        changes["superseded_by"] = (
-            _replacement_path(node_id, superseded_by) if superseded_by else None
+    if sources is not None:
+        changes["sources"] = [
+            s.model_dump(exclude_none=True) for s in _parse_sources(sources)
+        ]
+    if ontology is not None:
+        parsed_ontology = _parse_ontology(ontology)
+        changes["ontology"] = (
+            parsed_ontology.model_dump(exclude_none=True) if parsed_ontology else None
         )
-    if not changes and body is None:
-        raise ToolError("Nothing to update: pass at least one field.")
-    if body is not None or {"title", "description", "type"} & set(changes):
-        # §5.2: generated.at is the last meaningful change to the content.
-        changes["generated"] = {"by": GENERATOR, "at": now_iso()}
 
-    updated = await _blocking(store.update_concept, node_id, changes, body=body)
-    if updated is None:
-        raise ToolError(f"Node {node_id} not found in catalogue.")
+    def _update() -> Dict[str, Any]:
+        with store.locked():
+            store.refresh()
+            _require_node(node_id)
+            local_changes = dict(changes)
+            if superseded_by is not None:
+                local_changes["superseded_by"] = (
+                    _replacement_path(node_id, superseded_by) if superseded_by else None
+                )
+            if not local_changes and body is None:
+                raise ToolError("Nothing to update: pass at least one field.")
+            if body is not None or {"title", "description", "type"} & set(
+                local_changes
+            ):
+                # §5.2: generated.at is the last meaningful change to the content.
+                local_changes["generated"] = {"by": GENERATOR, "at": now_iso()}
+            current = get_concept_by_id(node_id)
+            if current is None:
+                raise ToolError(f"Node {node_id} not found in catalogue.")
+            merged = {**current, **local_changes, "id": node_id}
+            return store.save_concept(merged, body, _refresh=False)
+
+    updated = await _blocking(_update)
     return f"Node {node_id} updated ({updated['title']})"
 
 
@@ -366,19 +427,26 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     return f"Node {node_id} deleted ({remote})"
 
 
-@kyo_tool(title="Link two nodes", idempotent=True)
+@mcp.tool(
+    title="Link two nodes",
+    annotations=_annotations("Link two nodes", idempotent=True),
+)
 async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> str:
     """Connect two knowledge nodes (create a directed edge), e.g. with
     relation_type 'references' or 'derives_from'."""
-    missing = [i for i in (source_id, target_id) if not get_concept_by_id(i)]
-    if missing:
-        raise ToolError(f"Node(s) not found in catalogue: {', '.join(missing)}")
-
-    await _blocking(store.add_link, source_id, target_id, relation_type)
+    try:
+        await _blocking(store.add_link, source_id, target_id, relation_type)
+    except KeyError as e:
+        raise ToolError(
+            f"Node(s) not found in catalogue: {e.args[0].removeprefix('Concept(s) not found: ')}"
+        ) from e
     return f"Linked {source_id} -> {target_id} ({relation_type})"
 
 
-@kyo_tool(title="Unlink two nodes", destructive=True, idempotent=True)
+@mcp.tool(
+    title="Unlink two nodes",
+    annotations=_annotations("Unlink two nodes", destructive=True, idempotent=True),
+)
 async def unlink_kyo_nodes(
     source_id: str, target_id: str, relation_type: Optional[str] = None
 ) -> str:
@@ -490,10 +558,15 @@ async def search_knowledge(
         tags=tags,
         status=status,
         include_snippets=bool(search_term.strip()),
+        include_body=False,
     )
     note = ""
     if current_only:
-        by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
+        by_path = {
+            r["bundle_path"]: r
+            for r in query_catalog(include_body=False)
+            if r.get("bundle_path")
+        }
         fallback = allows_root_fallback(declared_version(store.bundle_dir()))
         current: List[Dict[str, Any]] = []
         replaced = 0
@@ -589,13 +662,16 @@ def _can_elicit(ctx: Context) -> bool:
     )
 
 
-def _confirm_review(
+async def _confirm_review(
     node_id: str, ctx: Context
 ) -> Optional[Elicit[VerificationConfirmation]]:
-    """Ask the user to confirm a review, or None if the client can't ask."""
+    """Refresh and validate the node before prompting the user, so a missing
+    node fails without prompting and an externally added file shows its real
+    title; returns None if the client can't elicit."""
+    await _blocking(store.refresh)
+    node = _require_node(node_id)
     if not _can_elicit(ctx):
         return None
-    node = get_concept_by_id(node_id) or {}
     return Elicit(
         f'Mark "{node.get("title") or node_id}" ({node_id}) as reviewed by you? '
         "Its trust tier becomes Human-Reviewed.",
@@ -797,14 +873,59 @@ async def materialize_from_hindsight(query: str, top_k: int = 10) -> str:
     )
 
 
+_REFLECT_HEARTBEAT_SECONDS = 15.0
+
+
+async def _run_with_progress(
+    coro,
+    ctx: Optional[Context],
+    label: str,
+    interval: Optional[float] = None,
+):
+    """Await a long-running coroutine while sending periodic MCP progress
+    notifications so clients with idle timeouts see that work is still running."""
+    if ctx is None:
+        return await coro
+    step = _REFLECT_HEARTBEAT_SECONDS if interval is None else interval
+
+    async def heartbeat() -> None:
+        elapsed = 0.0
+        while True:
+            await asyncio.sleep(step)
+            elapsed += step
+            try:
+                await ctx.report_progress(
+                    progress=elapsed,
+                    message=f"{label} ({int(elapsed)}s elapsed)...",
+                )
+            except Exception:  # noqa: BLE001 - best-effort keepalive
+                return
+
+    task = asyncio.create_task(heartbeat())
+    try:
+        return await coro
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 @kyo_tool(title="Hindsight reflection", open_world=True)
-async def trigger_reflection(query: str) -> str:
+async def trigger_reflection(query: str, ctx: Optional[Context] = None) -> str:
     """Trigger reflection in Hindsight to generate insights.
 
     Ask Hindsight to analyze your knowledge base and generate observations.
+    On local LLM backends a reflection can take many minutes; this tool emits
+    periodic MCP progress heartbeats while waiting. If your client enforces a
+    short hard wall timeout, run `kyo-cli trigger_reflection` in a background
+    shell instead.
     """
     bridge = BridgeLayer()
-    result = await bridge.trigger_reflection(query)
+    result = await _run_with_progress(
+        bridge.trigger_reflection(query), ctx, "Waiting on Hindsight reflection"
+    )
     if bridge.last_error:
         raise ToolError(f"Error triggering reflection: {bridge.last_error}")
     if not result:
@@ -853,7 +974,10 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
 
     output = "Sync completed:\n"
     output += f"  Total concepts: {stats['total']}\n"
-    output += f"  Synced to Mnemosyne: {stats['mnemosyne_success']}\n"
+    if stats.get("mnemosyne") == "not_installed":
+        output += "  Mnemosyne: not installed (install kyo-mcp[mnemosyne]), skipped\n"
+    else:
+        output += f"  Synced to Mnemosyne: {stats['mnemosyne_success']}\n"
     if stats.get("hindsight") == "not_configured":
         output += (
             "  Hindsight: not configured (HINDSIGHT_API_BASE_URL unset), skipped\n"
@@ -883,6 +1007,13 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
             f"{stats['deletions_completed']} (failed, will retry: "
             f"{stats['deletions_failed']})\n"
         )
+    errors = stats.get("errors") or []
+    if errors:
+        output += f"  Failed ({len(errors)}):\n"
+        for err in errors[:10]:
+            output += f"  - {err['node_id']} ({err['system']}): {err['error']}\n"
+        if len(errors) > 10:
+            output += f"  ... and {len(errors) - 10} more\n"
     if bridge.last_error:
         # Some of it failed: report the counts as an error, so the caller
         # can't take a partial sync for a complete one.
@@ -1094,10 +1225,9 @@ def _is_loopback(host: str) -> bool:
         return False  # any other hostname may resolve off this machine
 
 
-# Tools that only talk to Hindsight. main() leaves them out when Hindsight
-# isn't configured, so a client without it isn't offered tools that can only
-# fail. sync_all_to_memory_systems and sync_to_mnemosyne stay: Mnemosyne is
-# local.
+# Tools that only talk to Hindsight or Mnemosyne. main() leaves them out when
+# the corresponding integration isn't configured or installed, so clients
+# aren't offered tools that can only fail.
 HINDSIGHT_TOOLS = (
     "sync_to_hindsight",
     "check_hindsight_sync_status",
@@ -1106,16 +1236,24 @@ HINDSIGHT_TOOLS = (
     "trigger_reflection",
     "trigger_consolidation",
 )
+MNEMOSYNE_TOOLS = ("sync_to_mnemosyne",)
 
 
 def drop_unconfigured_tools() -> List[str]:
-    """Remove the Hindsight tools when Hindsight isn't configured; returns
-    the names removed."""
-    if hindsight_configured():
-        return []
-    for name in HINDSIGHT_TOOLS:
+    """Remove tools for memory systems that aren't configured or installed;
+    returns the names removed."""
+    removed: List[str] = []
+    has_hindsight = hindsight_configured()
+    has_mnemosyne = mnemosyne_available()
+    if not has_hindsight:
+        removed.extend(HINDSIGHT_TOOLS)
+    if not has_mnemosyne:
+        removed.extend(MNEMOSYNE_TOOLS)
+    if not has_hindsight and not has_mnemosyne:
+        removed.append("sync_all_to_memory_systems")
+    for name in removed:
         mcp.remove_tool(name)
-    return list(HINDSIGHT_TOOLS)
+    return removed
 
 
 def main(argv: Optional[List[str]] = None):
@@ -1164,11 +1302,9 @@ def main(argv: Optional[List[str]] = None):
             f"Serving on {args.host}:{args.port} with no authentication: "
             "anyone who can reach it can use every tool."
         )
-    if drop_unconfigured_tools():
-        log.info(
-            "Hindsight isn't configured (HINDSIGHT_API_BASE_URL unset): "
-            "its tools are not offered"
-        )
+    dropped = drop_unconfigured_tools()
+    if dropped:
+        log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     if args.transport == "stdio":
         mcp.run(transport="stdio")

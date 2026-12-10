@@ -86,12 +86,12 @@ sources, stale_after, ...)`:
   (versions, measurements, temporary workarounds).
 
 Prefer updating to creating. `mcp__kyo__update_kyo_node(node_id, ...)`
-changes only the fields you pass. Changing the content (title,
-description, type or body) means a human review no longer counts, because
-the reviewer never read the new text (OKF §5.3); tags, status and dates
-don't affect that. When something is replaced rather than corrected, create
-the new concept and set the old one to `status="deprecated"` with
-`superseded_by` naming the new id.
+changes only the fields you pass (including `sources` and `ontology`).
+Changing the content (title, description, type or body) means a human review
+no longer counts, because the reviewer never read the new text (OKF §5.3);
+tags, status, dates, sources and ontology don't affect that. When something
+is replaced rather than corrected, create the new concept and set the old
+one to `status="deprecated"` with `superseded_by` naming the new id.
 
 Link related concepts with `mcp__kyo__link_kyo_nodes(source_id, target_id,
 relation_type)`. Relations in use: `references` (the default), `depends_on`,

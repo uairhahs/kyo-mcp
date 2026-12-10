@@ -231,3 +231,107 @@ async def test_stats_command(capsys):
     assert out["types"] == {"lesson": 1}
     assert out["total_tags"] == 2
     assert len(out["tags"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_and_consolidation_failures_exit_nonzero(capsys):
+    _, created, _ = await run_cli(capsys, "create_concept", "Node", "Desc")
+    cid = created["concept_id"]
+
+    async def fail_sync(self, concept):
+        self.last_error = "backend unavailable"
+        return False
+
+    async def fail_consolidate(self):
+        self.last_error = "consolidation rejected"
+        return False
+
+    with patch.object(BridgeLayer, "sync_concept_to_hindsight", fail_sync):
+        code, out, err = await run_cli(capsys, "sync_to_hindsight", cid)
+    assert code == 1 and out is None and "backend unavailable" in err["error"]
+
+    with patch.object(BridgeLayer, "sync_concept_to_mnemosyne", fail_sync):
+        code, out, err = await run_cli(capsys, "sync_to_mnemosyne", cid)
+    assert code == 1 and out is None and "backend unavailable" in err["error"]
+
+    with patch.object(BridgeLayer, "trigger_consolidation", fail_consolidate):
+        code, out, err = await run_cli(capsys, "trigger_consolidation")
+    assert code == 1 and out is None and "consolidation rejected" in err["error"]
+
+
+@pytest.mark.asyncio
+async def test_create_update_links_path_and_trust_status(capsys):
+    code, a, _ = await run_cli(
+        capsys,
+        "create_concept",
+        "Primary",
+        "Primary guide",
+        "--status=draft",
+        "--stale-after=2999-01-01",
+        "--resource-uri=https://example.com/primary",
+        "--source=https://example.com/spec",
+        '--source={"resource":"session 2026-12-10","title":"Notes"}',
+    )
+    assert code == 0
+    a_id = a["concept_id"]
+
+    _, a_node, _ = await run_cli(capsys, "get_concept", a_id)
+    assert a_node["status"] == "draft"
+    assert a_node["stale_after"] == "2999-01-01"
+    assert a_node["resource"] == {"uri": "https://example.com/primary"}
+    assert [s["resource"] for s in a_node["sources"]] == [
+        "https://example.com/spec",
+        "session 2026-12-10",
+    ]
+
+    code, b, _ = await run_cli(capsys, "create_concept", "Secondary", "Second guide")
+    b_id = b["concept_id"]
+    code, c, _ = await run_cli(capsys, "create_concept", "Tertiary", "Third guide")
+    c_id = c["concept_id"]
+
+    # Update fields, keep verification on metadata-only edit.
+    await run_cli(capsys, "verify_concept", a_id, "--by=alice")
+    code, updated, _ = await run_cli(
+        capsys,
+        "update_concept",
+        a_id,
+        "--status=stable",
+        "--tag=core",
+        "--clear-sources",
+    )
+    assert code == 0 and updated["updated"] is True
+    _, status, _ = await run_cli(capsys, "trust_status", a_id)
+    assert status["trust_tier"] == "Human-Reviewed"
+    assert status["status"] == "stable"
+    assert status["sources_count"] == 0
+    assert status["freshness"] == "fresh"
+
+    code, _, err = await run_cli(capsys, "update_concept", a_id)
+    assert code == 1 and "Nothing to update" in err["error"]
+
+    # Links, get_links, find_path (directed + undirected), and delete_link.
+    await run_cli(capsys, "create_link", a_id, b_id, "depends_on")
+    await run_cli(capsys, "create_link", b_id, c_id, "references")
+
+    code, links, _ = await run_cli(capsys, "get_links", b_id)
+    assert code == 0 and len(links) == 2
+
+    code, path, _ = await run_cli(capsys, "find_path", a_id, c_id)
+    assert code == 0 and path["found"] is True
+    assert [n["id"] for n in path["path"]] == [a_id, b_id, c_id]
+    assert [s["relation"] for s in path["steps"]] == ["depends_on", "references"]
+
+    code, no_path, _ = await run_cli(capsys, "find_path", c_id, a_id)
+    assert code == 0 and no_path["found"] is False
+
+    code, undir, _ = await run_cli(capsys, "find_path", c_id, a_id, "--undirected")
+    assert code == 0 and undir["found"] is True
+    assert [s["direction"] for s in undir["steps"]] == ["backward", "backward"]
+
+    code, unlinked, _ = await run_cli(
+        capsys, "delete_link", a_id, b_id, "--relation=depends_on"
+    )
+    assert code == 0 and unlinked["removed"] == 1
+
+    code, _, err = await run_cli(capsys, "unlink_concepts", a_id, b_id)
+    assert code == 1 and "No matching link" in err["error"]

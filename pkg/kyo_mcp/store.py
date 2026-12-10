@@ -265,11 +265,12 @@ def _write_unfiled(
     }
 
     for row in unfiled:
+        full_row = db.get_concept_by_id(row["id"], db_path=db_path) or row
         path = paths[row["id"]]
-        concept = OKFConcept.model_validate({**row, "bundle_path": path})
-        body = row.get("body_text") or ""
+        concept = OKFConcept.model_validate({**full_row, "bundle_path": path})
+        body = full_row.get("body_text") or ""
         inline = {resolve_link(h, path) for h in body_link_targets(body)}
-        links: List[Dict[str, str]] = _normalized_links(row.get("file_links"))
+        links: List[Dict[str, str]] = _normalized_links(full_row.get("file_links"))
         for link in db.get_links(row["id"], direction="out", db_path=db_path):
             target = all_paths.get(link["target_id"])
             if target is None:
@@ -343,14 +344,31 @@ def unresolved_path_fields(
     return out
 
 
-def _rebuild_links(db_path: Optional[Path]) -> int:
-    """Re-derive the whole link table from the files' bodies, their path
-    fields (§6.4) and `x-kyo-links`. Returns how many links point at no
-    concept (broken links are tolerated, §6.1)."""
-    rows = db.query_catalog(db_path=db_path)
-    ids = {r["bundle_path"]: r["id"] for r in rows if r.get("bundle_path")}
+def _rebuild_links(
+    db_path: Optional[Path], changed_ids: Optional[Set[str]] = None
+) -> int:
+    """Re-derive the link table from the files' bodies, their path fields
+    (§6.4) and `x-kyo-links` inside one SQLite transaction.
+
+    When `changed_ids` is given (an in-place edit where no concept path
+    appeared, disappeared, or changed id), only those concepts' outgoing
+    links are re-parsed and updated. Otherwise every concept is rebuilt.
+    Returns how many links in the rebuilt concepts point at no concept
+    (broken links are tolerated, §6.1)."""
+    if changed_ids is not None:
+        meta_rows = db.query_catalog(db_path=db_path, include_body=False)
+        ids = {r["bundle_path"]: r["id"] for r in meta_rows if r.get("bundle_path")}
+        rows = [
+            row
+            for cid in sorted(changed_ids)
+            if (row := db.get_concept_by_id(cid, db_path=db_path)) is not None
+        ]
+    else:
+        rows = db.query_catalog(db_path=db_path)
+        ids = {r["bundle_path"]: r["id"] for r in rows if r.get("bundle_path")}
     fallback = allows_root_fallback(declared_version(bundle_dir(db_path)))
     broken = 0
+    updates: Dict[str, List[Tuple[str, str]]] = {}
     for row in rows:
         path = row.get("bundle_path")
         if not path:
@@ -379,10 +397,24 @@ def _rebuild_links(db_path: Optional[Path]) -> int:
                 links.add((ids[target], rel))
             else:
                 broken += 1
-        db.delete_outgoing_links(row["id"], db_path=db_path)
-        for target_id, rel in sorted(links):
-            db.create_link(row["id"], target_id, rel, db_path=db_path)
+        updates[row["id"]] = sorted(links)
+    db.replace_links(updates, db_path=db_path)
     return broken
+
+
+def _record_bundle_root(root: Path, db_path: Optional[Path]) -> None:
+    """Persist the bundle root beside the database only when missing or
+    changed, avoiding disk writes on read-only refreshes."""
+    record = _root_record(db_path)
+    expected = f"{root}\n"
+    if record.exists():
+        try:
+            if record.read_text(encoding="utf-8") == expected:
+                return
+        except OSError:
+            pass
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(expected, encoding="utf-8")
 
 
 def _root_record(db_path: Optional[Path]) -> Path:
@@ -457,7 +489,7 @@ def move_bundle(
             return {**report, "action": "unchanged"}
         filed = {
             r["bundle_path"]
-            for r in db.query_catalog(db_path=db_path)
+            for r in db.query_catalog(db_path=db_path, include_body=False)
             if r.get("file_stamp") and r.get("bundle_path")
         }
 
@@ -556,10 +588,10 @@ def refresh(
             "warnings": [],
             "not_concepts": [],
         }
-        rows = db.query_catalog(db_path=db_path)
+        rows = db.query_catalog(db_path=db_path, include_body=False)
         report["written"] = _write_unfiled(rows, root, db_path)
         if report["written"]:
-            rows = db.query_catalog(db_path=db_path)
+            rows = db.query_catalog(db_path=db_path, include_body=False)
 
         by_path = {r["bundle_path"]: r for r in rows if r.get("bundle_path")}
         files = {path: file for file, path in concept_files(root)}
@@ -688,10 +720,53 @@ def refresh(
             report["indexed"] += 1
 
         if parsed or report["removed"] or report["written"]:
-            report["broken_links"] = _rebuild_links(db_path)
+            # If no path appeared, vanished, or changed identity, only the
+            # edited files' outgoing links can have changed.
+            paths_changed = bool(
+                report["removed"]
+                or report["written"]
+                or any(p not in by_path or ids[p] != by_path[p]["id"] for p in parsed)
+            )
+            scoped = None if paths_changed else {ids[p] for p in parsed}
+            report["broken_links"] = _rebuild_links(db_path, changed_ids=scoped)
         report["pending_memory_deletions"] = len(db.list_pending_deletions(db_path))
-        _root_record(db_path).write_text(f"{root}\n", encoding="utf-8")
+        _record_bundle_root(root, db_path)
         return report
+
+
+def _index_written_file(
+    file: Path,
+    path: str,
+    node_id: str,
+    db_path: Optional[Path],
+) -> None:
+    """Index a single concept file Kyo just wrote, avoiding a full bundle
+    directory scan."""
+    data = file.read_bytes()
+    concept, body = OKFConcept.from_markdown(data.decode("utf-8"))
+    links = concept.metadata.get(KYO_LINKS_KEY)
+    if links is None:
+        links = concept.metadata.get(LEGACY_LINKS_KEY)
+    stored = concept.model_copy(
+        update={
+            "id": node_id,
+            "bundle_path": path,
+            "metadata": {
+                k: v
+                for k, v in concept.metadata.items()
+                if k not in (KYO_LINKS_KEY, LEGACY_LINKS_KEY)
+            },
+        }
+    )
+    db.create_concept(
+        stored.model_dump(mode="python"),
+        strip_links_block(body),
+        update_existing=True,
+        db_path=db_path,
+        merge_history=False,
+        file_stamp=_stamp(file, data),
+        file_links=_normalized_links(links),
+    )
 
 
 # --- Writes: change a file, then re-index it ---------------------------------
@@ -704,6 +779,7 @@ def save_concept(
     merge_history: bool = True,
     kyo_links: Optional[List[Dict[str, str]]] = None,
     db_path: Optional[Path] = None,
+    _refresh: bool = True,
 ) -> Dict[str, Any]:
     """Create or replace a concept by writing its file, then index it.
 
@@ -713,7 +789,8 @@ def save_concept(
     current ones. Returns the indexed concept.
     """
     with locked(db_path):
-        refresh(db_path)
+        if _refresh:
+            refresh(db_path)
         concept = OKFConcept.model_validate(concept_dict)
         if not concept.id:
             raise ValueError("Concept id is required")
@@ -742,7 +819,7 @@ def save_concept(
         if kyo_links is None:
             kyo_links = (existing or {}).get("file_links") or []
 
-        rows = db.query_catalog(db_path=db_path)
+        rows = db.query_catalog(db_path=db_path, include_body=False)
         root = bundle_dir(db_path)
         path = (existing or {}).get("bundle_path")
         if not path:
@@ -755,12 +832,15 @@ def save_concept(
             path = _free_path(base, concept.id, taken, root)
         concept = concept.model_copy(update={"bundle_path": path})
 
+        file = root / f"{path}.md"
         text = render_concept(concept, body, kyo_links, path, _titles(rows))
-        write_file(root / f"{path}.md", text)
-        report = refresh(db_path)
-        for error in report["errors"]:
-            if error["path"] == f"{path}.md":  # pragma: no cover - Kyo wrote it
-                raise ValueError(f"{path}.md could not be indexed: {error['message']}")
+        write_file(file, text)
+        _index_written_file(file, path, concept.id, db_path)
+        scoped = (
+            {concept.id} if existing and existing.get("bundle_path") == path else None
+        )
+        _rebuild_links(db_path, changed_ids=scoped)
+        _record_bundle_root(root, db_path)
         return db.get_concept_by_id(concept.id, db_path=db_path)
 
 
@@ -781,7 +861,7 @@ def update_concept(
             db.touch_concept(concept_id, db_path=db_path)
             return db.get_concept_by_id(concept_id, db_path=db_path)
         merged = {**current, **changes, "id": concept_id}
-        return save_concept(merged, body, db_path=db_path)
+        return save_concept(merged, body, db_path=db_path, _refresh=False)
 
 
 def verify_concept(
@@ -796,7 +876,7 @@ def verify_concept(
             return False
         actor = str(event.get("by", "")).removeprefix("human:")
         entry = {**event, "by": f"human:{actor}"}
-        save_concept({**current, "verified": [entry]}, db_path=db_path)
+        save_concept({**current, "verified": [entry]}, db_path=db_path, _refresh=False)
         return True
 
 
@@ -817,7 +897,7 @@ def delete_concept(
         if row is None:
             return False
         path = row.get("bundle_path")
-        for source in db.query_catalog(db_path=db_path):
+        for source in db.query_catalog(db_path=db_path, include_body=False):
             links = _normalized_links(source.get("file_links"))
             if source["id"] == concept_id or not source.get("bundle_path"):
                 continue
@@ -827,13 +907,17 @@ def delete_concept(
                 if resolve_link(link["target"], source["bundle_path"]) != path
             ]
             if kept != links:
-                save_concept(source, kyo_links=kept, db_path=db_path)
+                full_source = db.get_concept_by_id(source["id"], db_path=db_path)
+                if full_source is not None:
+                    save_concept(
+                        full_source, kyo_links=kept, db_path=db_path, _refresh=False
+                    )
         if path:
             concept_file(path, db_path).unlink(missing_ok=True)
-        # Remove the row here, with the caller's tombstone choice, so the
-        # refresh below doesn't see a vanished file and tombstone it anyway.
+        # Remove the row here, with the caller's tombstone choice, so no
+        # subsequent refresh sees a vanished file and tombstones it anyway.
         db.delete_concept(concept_id, db_path=db_path, tombstone=tombstone)
-        refresh(db_path)
+        _rebuild_links(db_path)
         return True
 
 
@@ -851,7 +935,9 @@ def add_link(
         links = _normalized_links(source.get("file_links"))
         entry = {"rel": relation, "target": f"/{target['bundle_path']}.md"}
         if entry not in links:
-            save_concept(source, kyo_links=links + [entry], db_path=db_path)
+            save_concept(
+                source, kyo_links=links + [entry], db_path=db_path, _refresh=False
+            )
 
 
 def remove_link(
@@ -878,7 +964,7 @@ def remove_link(
             or (relation is not None and link["rel"] != relation)
         ]
         if kept != links:
-            save_concept(source, kyo_links=kept, db_path=db_path)
+            save_concept(source, kyo_links=kept, db_path=db_path, _refresh=False)
         inline = tgt in {
             resolve_link(h, src)
             for h in body_link_targets(source.get("body_text") or "")

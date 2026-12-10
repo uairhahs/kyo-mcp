@@ -111,3 +111,25 @@ class TestToMarkdown:
         # and is not current knowledge; it never rejects the concept.
         concept = OKFConcept(type="concept", status="archived")
         assert concept.to_frontmatter()["status"] == "archived"
+
+    def test_malformed_ontology_and_resource_do_not_reject_concept(self):
+        concept, _ = OKFConcept.from_markdown(
+            "---\n"
+            "type: concept\n"
+            "title: Tolerant\n"
+            "resource: [not, a, uri]\n"
+            "x-kyo-ontology:\n"
+            "  scheme: SKOS\n"
+            "---\n"
+            "# Tolerant\n"
+        )
+        assert concept.title == "Tolerant"
+        assert concept.resource is None
+        assert concept.ontology is None
+        assert concept.metadata["x-kyo-ontology"] == {"scheme": "SKOS"}
+        assert concept.to_frontmatter()["x-kyo-ontology"] == {"scheme": "SKOS"}
+
+        numeric_resource, _ = OKFConcept.from_markdown(
+            "---\ntype: concept\nresource: 42\n---\nBody\n"
+        )
+        assert numeric_resource.resource == {"uri": "42"}

@@ -1132,3 +1132,97 @@ class TestWithoutHindsight:
         assert stats["mnemosyne_success"] == 1
         assert stats["hindsight_success"] == 0
         mnemosyne.remember.assert_called_once()
+
+
+class TestOptionalMnemosyneAndBodySync:
+    @pytest.mark.asyncio
+    async def test_mnemosyne_sync_includes_body_and_forgets_deprecated(
+        self, monkeypatch
+    ):
+        from kyo_mcp.database import (
+            create_concept,
+            get_mnemosyne_memory_id,
+            get_sync_hash,
+        )
+
+        create_concept(
+            {"id": "n1", "type": "concept", "title": "Router", "description": "Setup"},
+            "Detailed router setup steps.",
+        )
+        mnemosyne = _fake_mnemosyne(monkeypatch, memory_id="mem-body")
+        bridge = BridgeLayer()
+        concept = OKFConcept(
+            id="n1", type="concept", title="Router", description="Setup"
+        )
+        assert await bridge.sync_concept_to_mnemosyne(concept) is True
+        remembered_text = mnemosyne.remember.call_args.args[0]
+        assert "Detailed router setup steps." in remembered_text
+        assert get_mnemosyne_memory_id("n1") == "mem-body"
+
+        retired = concept.model_copy(update={"status": "deprecated"})
+        assert await bridge.sync_concept_to_mnemosyne(retired) is True
+        mnemosyne.forget.assert_called_once_with("mem-body")
+        assert get_mnemosyne_memory_id("n1") is None
+        assert get_sync_hash("n1", "mnemosyne") is None
+
+    @pytest.mark.asyncio
+    async def test_without_mnemosyne_installed(self, monkeypatch):
+        import sys
+
+        from kyo_mcp.database import create_concept, set_mnemosyne_memory_id
+
+        create_concept({"id": "n1", "type": "concept", "title": "T"})
+        monkeypatch.setitem(sys.modules, "mnemosyne", None)
+        monkeypatch.delenv("HINDSIGHT_API_BASE_URL")
+
+        bridge = BridgeLayer()
+        assert (
+            await bridge.sync_concept_to_mnemosyne(
+                OKFConcept(id="n1", type="concept", title="T")
+            )
+            is False
+        )
+        assert "kyo-mcp[mnemosyne]" in bridge.last_error
+
+        bridge = BridgeLayer()
+        stats = await bridge.sync_all_concepts()
+        assert stats["mnemosyne"] == "not_installed"
+        assert stats["mnemosyne_success"] == 0
+        assert bridge.last_error is None
+
+        set_mnemosyne_memory_id("n1", "mem-1")
+        result = await bridge.delete_concept_from_memory_systems("n1")
+        assert result["mnemosyne"] == "error"
+        assert "mnemosyne-memory isn't installed" in bridge.last_error
+
+
+class TestConcurrentSyncErrors:
+    @pytest.mark.asyncio
+    async def test_sync_all_collects_all_concurrent_failures(self, monkeypatch):
+        import sys
+
+        from kyo_mcp.database import create_concept
+
+        for cid in ("n1", "n2", "n3"):
+            create_concept({"id": cid, "type": "concept", "title": cid})
+        monkeypatch.setitem(sys.modules, "mnemosyne", None)
+
+        async def fail_two(method, url, **kwargs):
+            if method == "GET":
+                return _mock_response(404)
+            doc_id = kwargs["json"]["items"][0]["document_id"]
+            if doc_id in ("n1", "n3"):
+                return _mock_response(500, text=f"boom-{doc_id}")
+            return _mock_response(200, hindsight.retain_response())
+
+        bridge = BridgeLayer()
+        with patch("httpx.AsyncClient.request", new_callable=AsyncMock) as req:
+            req.side_effect = fail_two
+            stats = await bridge.sync_all_concepts()
+
+        assert stats["hindsight_success"] == 1
+        failed = {e["node_id"]: e for e in stats["errors"]}
+        assert set(failed) == {"n1", "n3"}
+        assert "boom-n1" in failed["n1"]["error"]
+        assert "boom-n3" in failed["n3"]["error"]
+        assert "2 sync failure(s)" in bridge.last_error
