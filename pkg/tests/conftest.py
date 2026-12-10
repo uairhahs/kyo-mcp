@@ -28,18 +28,3 @@ def setup_test_env(tmp_path, monkeypatch):
     monkeypatch.setenv("KYO_DB_PATH", str(tmp_path / "test_kyo_catalog.db"))
     yield tmp_path
     db_mod.close_connections()
-
-
-@pytest.fixture
-def sample_concept():
-    """Return a minimal OKF concept dict."""
-    return {
-        "id": "test-node-001",
-        "type": "concept",
-        "title": "Test Concept",
-        "description": "A test concept for unit testing",
-        "resource": {"uri": "https://example.com/test"},
-        "tags": ["test", "unit"],
-        "status": "stable",
-        "generated": {"by": "test:process", "at": "2024-01-01T00:00:00Z"},
-    }

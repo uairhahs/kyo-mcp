@@ -8,9 +8,6 @@ import pytest
 import requests
 from kyo_mcp.okf_schema import OKFConcept
 
-# Add parent directory to path for imports
-
-
 HINDSIGHT_BASE_URL = os.environ.get("HINDSIGHT_API_BASE_URL", "http://localhost:8888")
 TEST_BANK_ID = "kyo-test"
 
@@ -126,7 +123,7 @@ class TestHindsightConnection:
         response = requests.get(f"{HINDSIGHT_BASE_URL}/health", timeout=HTTP_TIMEOUT)
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Health request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -140,7 +137,7 @@ class TestHindsightConnection:
         response = requests.get(f"{HINDSIGHT_BASE_URL}/version", timeout=HTTP_TIMEOUT)
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Version request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -154,7 +151,7 @@ class TestHindsightConnection:
         )
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"List banks request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -174,7 +171,7 @@ class TestHindsightMemoryOperations:
         response, _ = _store_memory("Test setup memory", importance=1)
         if response.status_code not in [200, 201]:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Setup memory store failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
 
@@ -188,7 +185,7 @@ class TestHindsightMemoryOperations:
         response, _ = _store_memory("Test memory for Kyo integration")
         if response.status_code not in [200, 201]:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Store memory failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -215,7 +212,7 @@ class TestHindsightMemoryOperations:
         )
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Recall request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -235,7 +232,7 @@ class TestHindsightMemoryOperations:
         )
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"List memories request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
@@ -266,20 +263,17 @@ class TestHindsightReflection:
         """Test triggering reflection."""
         response = requests.post(
             f"{HINDSIGHT_BASE_URL}/v1/default/banks/{TEST_BANK_ID}/reflect",
-            json={
-                "query": "What do I know about test memories?",
-                "mode": "observations",
-            },
+            json={"query": "What do I know about test memories?"},
             timeout=LLM_TIMEOUT,
         )
         if response.status_code != 200:
             pytest.fail(
-                f"Operation status request failed with HTTP {response.status_code}: "
+                f"Reflection request failed with HTTP {response.status_code}: "
                 f"{response.text}"
             )
         data = response.json()
-        if "observations" not in data and "results" not in data:
-            pytest.fail("Reflection response contains neither observations nor results")
+        if "text" not in data:
+            pytest.fail("Reflection response does not contain a 'text' field")
 
 
 class TestOKFHindsightSync:

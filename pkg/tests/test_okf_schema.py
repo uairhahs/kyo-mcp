@@ -100,7 +100,6 @@ class TestToMarkdown:
         frontmatter = yaml.safe_load(md.split("---\n")[1])
         assert frontmatter["type"] == "concept"
         assert frontmatter["status"] == "draft"
-        # §5: a bare date is normalised to an instant with an offset.
         assert frontmatter["stale_after"] == "2030-01-01"  # a date is valid (§5)
         assert frontmatter["verified"][0]["by"] == "human:alice"
         assert frontmatter["sources"] == [{"resource": "https://example.com"}]
