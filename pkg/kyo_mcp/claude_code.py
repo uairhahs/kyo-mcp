@@ -51,8 +51,8 @@ def _encode(name: str) -> str:
 def _decode_slug(slug: str) -> Optional[Path]:
     """The directory a project slug was made from, found by walking the
     file system (the encoding is lossy: "-" stands for "/", "." and "-"
-    alike). Windows slugs (`C--Users-me-proj` for C:\\Users\\me\\proj) are
-    walked from their drive. None if no directory on this machine matches."""
+    alike). Windows slugs (`C--Users-me-proj` for drive C's Users/me/proj)
+    are walked from their drive. None if no directory on this machine matches."""
     drive = re.match(r"([A-Za-z])--", slug)
     if drive:
         root, slug = Path(f"{drive.group(1)}:\\"), slug[2:]
