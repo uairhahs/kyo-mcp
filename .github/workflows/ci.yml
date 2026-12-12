@@ -14,12 +14,20 @@ concurrency:
 
 jobs:
   test:
-    name: Test (Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.13", "3.14"]
+        # One Python on the other systems: what differs there is the file
+        # system and the store's locking, not the interpreter.
+        include:
+          - os: macos-latest
+            python: "3.13"
+          - os: windows-latest
+            python: "3.13"
     defaults:
       run:
         working-directory: pkg
@@ -41,6 +49,31 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -q
+
+  typecheck:
+    name: Type check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pkg
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: pkg/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run pyright
+        run: uv run pyright
 
   build:
     name: Build package

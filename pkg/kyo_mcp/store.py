@@ -27,18 +27,44 @@ Safety rules:
 """
 
 import contextlib
+import errno
 import hashlib
 import os
 import shutil
+import sys
 import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-try:
+if sys.platform == "win32":  # pragma: no cover - exercised by the Windows CI job
+    import msvcrt
+
+    def _acquire(fd: int) -> None:
+        """Lock the lock file's first byte, waiting as long as it takes.
+        LK_LOCK itself gives up after ten one-second tries; flock waits."""
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError as e:
+                if e.errno != errno.EDEADLOCK:
+                    raise
+
+    def _release(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
     import fcntl
-except ImportError:  # pragma: no cover - Windows: in-process locking only
-    fcntl = None  # type: ignore[assignment]
+
+    def _acquire(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _release(fd: int) -> None:
+        pass  # closing the descriptor releases the flock
+
 
 from kyo_mcp import database as db
 from kyo_mcp.bundle_format import (
@@ -59,6 +85,9 @@ from kyo_mcp.bundle_format import (
     relative_link,
     resolve_link,
     resolve_path_field,
+    rewrite_body_links,
+    rewrite_link,
+    rewrite_path_field,
     slugify,
     strip_links_block,
     suggested_path,
@@ -100,8 +129,9 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
     re-index), so without this two processes can pick the same path and
     one silently replaces the other's file. Reentrant within a thread.
 
-    An exclusive flock on a file beside the database; it is released when
-    the descriptor closes, so a crashed process never leaves it held.
+    An exclusive lock on a file beside the database (flock, or msvcrt's
+    byte lock on Windows); the system drops it when the process exits, so a
+    crashed process never leaves it held.
     """
     with _lock:
         file = _lock_file(db_path)
@@ -110,8 +140,7 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
             file.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(file, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_EX)
+                _acquire(fd)
             except BaseException:
                 os.close(fd)
                 raise
@@ -121,7 +150,10 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
         finally:
             if depth == 0:
                 del _held[file]
-                os.close(fd)
+                try:
+                    _release(fd)
+                finally:
+                    os.close(fd)
             else:
                 _held[file] = (fd, depth)
 
@@ -258,7 +290,9 @@ def _write_unfiled(
         )
         paths[row["id"]] = _free_path(base, row["id"], taken, root)
         taken.add(paths[row["id"]])
-    all_paths = {r["id"]: r.get("bundle_path") for r in rows if r.get("bundle_path")}
+    all_paths: Dict[str, str] = {
+        r["id"]: r["bundle_path"] for r in rows if r.get("bundle_path")
+    }
     all_paths.update(paths)
     titles = {
         all_paths[r["id"]]: r.get("title") or "" for r in rows if r["id"] in all_paths
@@ -319,7 +353,7 @@ def resolve_superseded(
             rows_by_path.__contains__,
             root_fallback,
         )
-        nxt = rows_by_path.get(target)
+        nxt = rows_by_path.get(target) if target is not None else None
         if nxt is None or nxt["id"] in seen:
             break
         seen.add(nxt["id"])
@@ -780,13 +814,15 @@ def save_concept(
     kyo_links: Optional[List[Dict[str, str]]] = None,
     db_path: Optional[Path] = None,
     _refresh: bool = True,
+    _move_to: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create or replace a concept by writing its file, then index it.
 
     With create=True an existing id raises ConceptExistsError. On a
     replace, verification history is merged (unless merge_history=False),
-    the file keeps its path, and `body` / `kyo_links` default to the
-    current ones. Returns the indexed concept.
+    the file keeps its path (move_concept passes `_move_to`, a free path,
+    to change it), and `body` / `kyo_links` default to the current ones.
+    Returns the indexed concept.
     """
     with locked(db_path):
         if _refresh:
@@ -798,7 +834,8 @@ def save_concept(
             # Refresh would index the file under a path-derived id instead,
             # so this id would never be found again.
             raise ValueError(f"Invalid concept id {concept.id!r}")
-        existing = db.get_concept_by_id(concept.id, db_path=db_path)
+        node_id: str = concept.id
+        existing = db.get_concept_by_id(node_id, db_path=db_path)
         if existing and create:
             raise db.ConceptExistsError(f"Concept {concept.id} already exists")
 
@@ -814,34 +851,249 @@ def save_concept(
             concept = OKFConcept.model_validate(
                 {**concept.model_dump(mode="python"), "verified": history}
             )
-        if body is None:
-            body = (existing or {}).get("body_text") or ""
-        if kyo_links is None:
-            kyo_links = (existing or {}).get("file_links") or []
+        text_body: str = (
+            body if body is not None else (existing or {}).get("body_text") or ""
+        )
+        links: List[Dict[str, str]] = (
+            kyo_links
+            if kyo_links is not None
+            else (existing or {}).get("file_links") or []
+        )
 
         rows = db.query_catalog(db_path=db_path, include_body=False)
         root = bundle_dir(db_path)
-        path = (existing or {}).get("bundle_path")
+        old_path = (existing or {}).get("bundle_path")
+        path = _move_to or old_path
         if not path:
             taken = {r["bundle_path"] for r in rows if r.get("bundle_path")}
             base = (
                 concept.bundle_path
                 if is_valid_bundle_path(concept.bundle_path)
-                else suggested_path(concept.type, concept.title, concept.id)
+                else suggested_path(concept.type, concept.title, node_id)
             )
-            path = _free_path(base, concept.id, taken, root)
+            path = _free_path(base, node_id, taken, root)
         concept = concept.model_copy(update={"bundle_path": path})
 
         file = root / f"{path}.md"
-        text = render_concept(concept, body, kyo_links, path, _titles(rows))
+        text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
-        _index_written_file(file, path, concept.id, db_path)
-        scoped = (
-            {concept.id} if existing and existing.get("bundle_path") == path else None
-        )
+        if old_path and old_path != path:
+            _remove_file(concept_file(old_path, db_path), root)
+        _index_written_file(file, path, node_id, db_path)
+        scoped = {node_id} if old_path == path else None
         _rebuild_links(db_path, changed_ids=scoped)
         _record_bundle_root(root, db_path)
-        return db.get_concept_by_id(concept.id, db_path=db_path)
+        saved = db.get_concept_by_id(node_id, db_path=db_path)
+        if saved is None:
+            raise RuntimeError(f"{node_id} was written but is not in the index")
+        return saved
+
+
+def _remove_file(file: Path, root: Path) -> None:
+    """Delete a concept file, and the folders it leaves empty below the
+    bundle's root."""
+    file.unlink(missing_ok=True)
+    folder = file.parent
+    while folder != root and root in folder.parents:
+        try:
+            folder.rmdir()  # only succeeds when empty
+        except OSError:
+            break
+        folder = folder.parent
+
+
+def _moved_path_fields(
+    row: Dict[str, Any],
+    from_old: str,
+    from_new: str,
+    remap,
+    exists_old,
+    exists_new,
+    fallback: bool,
+) -> Dict[str, Any]:
+    """The path fields (§6.2) of an indexed concept that a move changes, as
+    the concept fields to update."""
+
+    def moved(value: Any) -> Any:
+        if not isinstance(value, str) or not value.strip():
+            return value
+        return rewrite_path_field(
+            value, from_old, from_new, remap, exists_old, exists_new, fallback
+        )
+
+    out: Dict[str, Any] = {}
+    if moved(row.get("superseded_by")) != row.get("superseded_by"):
+        out["superseded_by"] = moved(row["superseded_by"])
+    resource = row.get("resource")
+    if isinstance(resource, dict) and moved(resource.get("uri")) != resource.get("uri"):
+        out["resource"] = {**resource, "uri": moved(resource["uri"])}
+    sources = row.get("sources") or []
+    new_sources = [
+        {**s, "resource": moved(s.get("resource"))} if isinstance(s, dict) else s
+        for s in sources
+    ]
+    if new_sources != sources:
+        out["sources"] = new_sources
+    metadata = dict(row.get("metadata") or {})
+    new_metadata = dict(metadata)
+    new_metadata["computation"] = moved(metadata.get("computation"))
+    for key in ("executor", "attester"):
+        value = metadata.get(key)
+        if isinstance(value, dict) and "resource" in value:
+            new_metadata[key] = {**value, "resource": moved(value["resource"])}
+    if "computation" not in metadata:
+        new_metadata.pop("computation")
+    if new_metadata != metadata:
+        out["metadata"] = new_metadata
+    return out
+
+
+def move_concept(
+    concept_id: str, new_path: Optional[str] = None, db_path: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Move a concept's file, and rewrite every reference to it.
+
+    With no `new_path` it moves to the path its type and title suggest
+    (`<type>/<title>`, or a variant of it if that is taken), which is what a
+    retitled or retyped concept would get if it were new. Every inline link,
+    `x-kyo-links` entry and path field (§6) that reached the old path is
+    rewritten to reach the new one, in the same absolute or relative form,
+    and the moved file's own relative links are rewritten for its new
+    folder. Its id stays. Returns {"from", "to", "updated", "skipped"}: the
+    old and new paths, the ids of the other concepts whose files changed,
+    and those whose references couldn't be rewritten because their file
+    doesn't parse just now (rewriting would replace it with its last
+    indexed version and lose the edit in progress).
+
+    Every rewrite is worked out and validated before anything is written,
+    so a concept that can't be rewritten stops the move with nothing
+    changed. Raises KeyError for an unknown id and ValueError for an
+    invalid or taken path, for one that differs from the current path only
+    in letter case (on a case-insensitive file system that is the same
+    file), and when the concept's own file doesn't parse."""
+    with locked(db_path):
+        refresh(db_path)
+        row = db.get_concept_by_id(concept_id, db_path=db_path)
+        if row is None:
+            raise KeyError(f"Concept {concept_id} not found")
+        old: str = row["bundle_path"]
+        rows = db.query_catalog(db_path=db_path)
+        root = bundle_dir(db_path)
+        taken = {
+            r["bundle_path"]
+            for r in rows
+            if r.get("bundle_path") and r["id"] != concept_id
+        }
+        if new_path is None:
+            base = suggested_path(row.get("type"), row.get("title"), concept_id)
+            if base.lower() == old.lower():
+                new = old
+            else:
+                new = _free_path(base, concept_id, taken, root)
+        else:
+            new = new_path.strip().removeprefix("/").removesuffix(".md")
+            if not is_valid_bundle_path(new) or any(ch.isspace() for ch in new):
+                raise ValueError(
+                    f"{new_path!r} is not a valid concept path (no spaces, no "
+                    "'..', no hidden or reserved names)"
+                )
+            file = root / f"{new}.md"
+            if new in taken or (
+                new.lower() != old.lower()
+                and file.exists()
+                and _file_identity(file, new) != concept_id
+            ):
+                raise ValueError(f"{new}.md is already taken")
+        if new == old:
+            return {"from": old, "to": new, "updated": [], "skipped": []}
+        if new.lower() == old.lower():
+            raise ValueError(
+                f"{new} differs from {old} only in letter case, which is the same "
+                "file on a case-insensitive file system; rename it by hand"
+            )
+        if _file_identity(concept_file(old, db_path), old) != concept_id:
+            raise ValueError(
+                f"{old}.md doesn't parse just now; fix it before moving it"
+            )
+
+        paths_old = {r["bundle_path"] for r in rows if r.get("bundle_path")}
+        paths_new = (paths_old - {old}) | {new}
+        fallback = allows_root_fallback(declared_version(root))
+
+        def remap(path: str) -> str:
+            return new if path == old else path
+
+        def moved(
+            r: Dict[str, Any],
+        ) -> Tuple[bool, str, List[Dict[str, str]], Dict[str, Any]]:
+            src_old = r["bundle_path"]
+            src_new = remap(src_old)
+            body = r.get("body_text") or ""
+            new_body = rewrite_body_links(body, src_old, src_new, remap)
+            links = _normalized_links(r.get("file_links"))
+            new_links = [
+                {
+                    **link,
+                    "target": rewrite_link(link["target"], src_old, src_new, remap),
+                }
+                for link in links
+            ]
+            fields = _moved_path_fields(
+                r,
+                src_old,
+                src_new,
+                remap,
+                paths_old.__contains__,
+                paths_new.__contains__,
+                fallback,
+            )
+            changed = new_body != body or new_links != links or bool(fields)
+            return changed, new_body, new_links, fields
+
+        # Work out and validate every rewrite first, so a concept that can't
+        # be rewritten stops the move before any file changes.
+        _, body, links, fields = moved(row)
+        plan: List[Tuple[Dict[str, Any], str, List[Dict[str, str]]]] = []
+        skipped: List[str] = []
+        for other in rows:
+            path = other.get("bundle_path")
+            if other["id"] == concept_id or not path:
+                continue
+            changed, other_body, other_links, other_fields = moved(other)
+            if not changed:
+                continue
+            if _file_identity(concept_file(path, db_path), path) != other["id"]:
+                skipped.append(other["id"])
+                continue
+            full = db.get_concept_by_id(other["id"], db_path=db_path) or other
+            plan.append(({**full, **other_fields}, other_body, other_links))
+        for concept_dict, _, _ in [({**row, **fields}, body, links), *plan]:
+            try:
+                OKFConcept.model_validate(concept_dict)
+            except ValueError as e:
+                raise ValueError(
+                    f"{concept_dict['id']} can't be rewritten, so nothing was "
+                    f"moved: {e}"
+                ) from e
+
+        save_concept(
+            {**row, **fields},
+            body,
+            kyo_links=links,
+            db_path=db_path,
+            _refresh=False,
+            _move_to=new,
+        )
+        for concept_dict, other_body, other_links in plan:
+            save_concept(
+                concept_dict,
+                other_body,
+                kyo_links=other_links,
+                db_path=db_path,
+                _refresh=False,
+            )
+        updated = [concept_dict["id"] for concept_dict, _, _ in plan]
+        return {"from": old, "to": new, "updated": updated, "skipped": skipped}
 
 
 def update_concept(
@@ -930,7 +1182,7 @@ def add_link(
         source = db.get_concept_by_id(source_id, db_path=db_path)
         target = db.get_concept_by_id(target_id, db_path=db_path)
         missing = [i for i, c in ((source_id, source), (target_id, target)) if not c]
-        if missing:
+        if missing or source is None or target is None:
             raise KeyError(f"Concept(s) not found: {', '.join(missing)}")
         links = _normalized_links(source.get("file_links"))
         entry = {"rel": relation, "target": f"/{target['bundle_path']}.md"}

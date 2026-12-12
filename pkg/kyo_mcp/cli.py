@@ -20,8 +20,11 @@ Commands:
     delete_link <source_id> <target_id> [--relation REL]  (alias: unlink_concepts)
     get_links <concept_id> [--direction in|out|both]
     find_path <source_id> <target_id> [--undirected]
+    neighborhood <concept_id> [--depth N] [--direction in|out|both] [--limit N]
     trust_status <concept_id>
     verify_concept <concept_id> [--by NAME]
+    review [--limit N] [--by NAME] [--list]
+    move_concept <concept_id> [--to PATH]
     delete_concept <concept_id> [--local-only]
     sync_to_mnemosyne <concept_id>
     sync_to_hindsight <concept_id>
@@ -56,11 +59,11 @@ from kyo_mcp import store
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
-    get_all_links,
     get_concept_by_id,
     get_links,
     query_catalog,
 )
+from kyo_mcp.graph import build_graph, neighborhood
 from kyo_mcp.okf_schema import (
     STATUSES,
     OKFConcept,
@@ -69,6 +72,7 @@ from kyo_mcp.okf_schema import (
     is_current_status,
     trust_tier,
 )
+from kyo_mcp.review import review_queue
 
 
 def _bridge():
@@ -323,11 +327,7 @@ def cmd_find_path(args: argparse.Namespace) -> Any:
     for cid in (args.source_id, args.target_id):
         if not get_concept_by_id(cid):
             raise CommandError(f"Concept {cid} not found")
-    graph = nx.MultiDiGraph()
-    for node in query_catalog(include_body=False):
-        graph.add_node(node["id"], title=node.get("title"), type=node["type"])
-    for link in get_all_links():
-        graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
+    graph = build_graph()
     view = graph.to_undirected(as_view=True) if args.undirected else graph
     try:
         path = nx.shortest_path(view, args.source_id, args.target_id)
@@ -351,6 +351,14 @@ def cmd_find_path(args: argparse.Namespace) -> Any:
         "path": [{"id": nid, "title": graph.nodes[nid].get("title")} for nid in path],
         "steps": steps,
     }
+
+
+def cmd_neighborhood(args: argparse.Namespace) -> Any:
+    """The concepts within --depth links of a concept, nearest first."""
+    if not get_concept_by_id(args.concept_id):
+        raise CommandError(f"Concept {args.concept_id} not found")
+    found = neighborhood(build_graph(), args.concept_id, args.depth, args.direction)
+    return {"total": len(found), "nodes": found[: args.limit]}
 
 
 def cmd_trust_status(args: argparse.Namespace) -> Any:
@@ -392,6 +400,90 @@ def cmd_verify_concept(args: argparse.Namespace) -> Any:
     if not store.verify_concept(args.concept_id, {"by": actor, "at": now_iso()}):
         raise CommandError(f"Concept {args.concept_id} not found")
     return {"verified": True, "concept_id": args.concept_id, "by": f"human:{actor}"}
+
+
+REVIEW_PREVIEW_LINES = 40
+
+
+def _say(text: str = "") -> None:
+    """Talk to the reviewer on stderr, so stdout stays JSON."""
+    print(text, file=sys.stderr, flush=True)
+
+
+def _ask(question: str) -> str:
+    print(question, end="", file=sys.stderr, flush=True)
+    try:
+        return input().strip().lower()
+    except EOFError:
+        return "q"
+
+
+def cmd_review(args: argparse.Namespace) -> Any:
+    """Go through the concepts waiting for a human review, best first (see
+    review.review_queue), and record a review for each one you confirm.
+    With --list, print the queue instead."""
+    import getpass
+
+    store.refresh()
+    queue = review_queue()
+    if args.list:
+        return {"total": len(queue), "queue": queue[: args.limit]}
+    if not sys.stdin.isatty():
+        raise CommandError("review asks questions, so it needs a terminal; use --list")
+    actor = (args.by or getpass.getuser()).strip().removeprefix("human:")
+    if not actor:
+        raise CommandError("Pass --by NAME: the reviewer's name")
+
+    batch = queue[: args.limit]
+    reviewed: list[str] = []
+    skipped: list[str] = []
+    _say(f"{len(queue)} concept(s) wait for a review; going through {len(batch)}.")
+    for n, entry in enumerate(batch, 1):
+        why = (
+            "changed since its last review"
+            if entry["reason"] == "changed"
+            else "never reviewed"
+        )
+        text = store.read_concept_file(entry["id"]) or ""
+        lines = text.splitlines()
+        _say(f"\n[{n}/{len(batch)}] {entry['title']}")
+        _say(f"{entry['id']} | {entry['type']} | {why} | {entry['inbound']} link(s) in")
+        _say(f"{store.concept_file(entry['bundle_path'])}\n")
+        _say("\n".join(lines[:REVIEW_PREVIEW_LINES]))
+        if len(lines) > REVIEW_PREVIEW_LINES:
+            _say(f"... {len(lines) - REVIEW_PREVIEW_LINES} more line(s): f shows them")
+        while True:
+            answer = _ask(
+                "\nReviewed and correct? [y]es, [s]kip, [f]ull text, [q]uit: "
+            )
+            if answer == "f":
+                _say(text)
+                continue
+            break
+        if answer in ("y", "yes"):
+            store.verify_concept(entry["id"], {"by": actor, "at": now_iso()})
+            reviewed.append(entry["id"])
+            _say(f"Recorded: reviewed by human:{actor}.")
+        elif answer in ("q", "quit"):
+            break
+        else:
+            skipped.append(entry["id"])
+    return {
+        "reviewed": reviewed,
+        "skipped": skipped,
+        "by": f"human:{actor}",
+        "remaining": len(queue) - len(reviewed),
+    }
+
+
+def cmd_move_concept(args: argparse.Namespace) -> Any:
+    """Move a concept's file and rewrite every reference to it."""
+    try:
+        return store.move_concept(args.concept_id, args.to)
+    except KeyError:
+        raise CommandError(f"Concept {args.concept_id} not found") from None
+    except ValueError as e:
+        raise CommandError(str(e)) from e
 
 
 async def cmd_delete_concept(args: argparse.Namespace) -> Any:
@@ -733,6 +825,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_find_path)
 
+    p = subparsers.add_parser(
+        "neighborhood", help="List the concepts within a few links of a concept"
+    )
+    p.add_argument("concept_id")
+    p.add_argument("--depth", type=int, choices=range(1, 5), default=2)
+    p.add_argument("--direction", choices=["in", "out", "both"], default="both")
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=cmd_neighborhood)
+
     p = subparsers.add_parser("trust_status", help="Show trust and freshness metadata")
     p.add_argument("concept_id")
     p.set_defaults(func=cmd_trust_status)
@@ -743,6 +844,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("concept_id")
     p.add_argument("--by", default=None, help="Reviewer (default: your login)")
     p.set_defaults(func=cmd_verify_concept)
+
+    p = subparsers.add_parser(
+        "review", help="Go through the concepts waiting for your review"
+    )
+    p.add_argument("--limit", type=int, default=10, help="Most concepts to go through")
+    p.add_argument("--by", default=None, help="Reviewer (default: your login)")
+    p.add_argument(
+        "--list", action="store_true", help="Print the queue as JSON, ask nothing"
+    )
+    p.set_defaults(func=cmd_review)
+
+    p = subparsers.add_parser(
+        "move_concept", help="Move a concept's file and rewrite links to it"
+    )
+    p.add_argument("concept_id")
+    p.add_argument(
+        "--to",
+        default=None,
+        help="New path from the bundle root (default: <type>/<title>)",
+    )
+    p.set_defaults(func=cmd_move_concept)
 
     p = subparsers.add_parser("delete_concept")
     p.add_argument("concept_id")

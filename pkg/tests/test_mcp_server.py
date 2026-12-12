@@ -15,9 +15,11 @@ from kyo_mcp.mcp_server import (
     delete_kyo_node,
     find_path,
     get_kyo_node,
+    get_neighborhood,
     get_node_links,
     get_node_trust_status,
     link_kyo_nodes,
+    move_kyo_node,
     search_knowledge,
     trigger_reflection,
     unlink_kyo_nodes,
@@ -467,6 +469,44 @@ class TestLinks:
         assert "No path" in await find_path(c, a)
         assert "No path" not in await find_path(c, a, directed=False)
 
+    @pytest.mark.asyncio
+    async def test_neighborhood_by_hop(self):
+        a = await make_node("A")
+        b = await make_node("B")
+        c = await make_node("C")
+        d = await make_node("D")
+        await link_kyo_nodes(a, b, "references")
+        await link_kyo_nodes(b, c, "derives_from")
+        await link_kyo_nodes(d, a, "references")
+        text = await get_neighborhood(a)
+        assert "3 node(s) within 2 link(s)" in text
+        hop1, hop2 = text.split("Hop 2:")
+        assert f"{a} -[references]-> {b} (B)" in hop1
+        assert f"{a} <-[references]- {d} (D)" in hop1
+        assert f"{b} -[derives_from]-> {c} (C)" in hop2
+        assert c not in await get_neighborhood(a, depth=1)
+        assert d not in await get_neighborhood(a, direction="out")
+
+    @pytest.mark.asyncio
+    async def test_neighborhood_limit_and_no_links(self):
+        a = await make_node("A")
+        assert "has no both links" in await get_neighborhood(a)
+        for title in ("B", "C", "D"):
+            await link_kyo_nodes(a, await make_node(title), "references")
+        text = await get_neighborhood(a, limit=2)
+        assert "3 node(s) within 2 link(s), the nearest 2 shown" in text
+        assert text.count(" -[references]-> ") == 2
+
+    @pytest.mark.asyncio
+    async def test_neighborhood_depth_is_bounded(self):
+        from kyo_mcp.mcp_server import mcp
+
+        a = await make_node("A")
+        with pytest.raises(ToolError):
+            await mcp.call_tool("get_neighborhood", {"node_id": a, "depth": 9})
+        with pytest.raises(ToolError, match="not found"):
+            await get_neighborhood("nonexistent")
+
 
 class TestVerifyKyoNode:
     @pytest.mark.asyncio
@@ -571,3 +611,89 @@ class TestIsStale:
         assert is_stale("2999-01-01T00:00:00Z") is False
         # OKF v0.3 §5.5: a value that doesn't parse is never fresh.
         assert is_stale("not a date") is True
+
+
+class TestResourcesAndPrompts:
+    """Clients can attach a node or a report as a resource, and pick ready-made
+    tasks as prompts, through the real MCP read path."""
+
+    @pytest.mark.asyncio
+    async def test_resources_are_listed(self):
+        from kyo_mcp.mcp_server import mcp
+
+        uris = {str(r.uri) for r in await mcp.list_resources()}
+        assert {"kyo://lint", "kyo://stats"} <= uris
+        templates = {t.uri_template for t in await mcp.list_resource_templates()}
+        assert "kyo://node/{node_id}" in templates
+
+    @pytest.mark.asyncio
+    async def test_node_resource_is_the_concept_file(self):
+        from kyo_mcp.mcp_server import mcp
+
+        node_id = await make_node("Attach Me", description="Read as a resource")
+        (content,) = list(await mcp.read_resource(f"kyo://node/{node_id}"))
+        assert content.mime_type == "text/markdown"
+        assert "title: Attach Me" in content.content
+        assert f"x-kyo-id: {node_id}" in content.content
+
+    @pytest.mark.asyncio
+    async def test_report_resources(self):
+        from kyo_mcp.mcp_server import mcp
+
+        await make_node("Lonely Node")
+        (lint,) = list(await mcp.read_resource("kyo://lint"))
+        assert "Curation report" in lint.content
+        (stats,) = list(await mcp.read_resource("kyo://stats"))
+        assert "Concepts: 1 | Links: 0" in stats.content
+
+    @pytest.mark.asyncio
+    async def test_curate_prompt_carries_the_report(self):
+        from kyo_mcp.mcp_server import mcp
+
+        node_id = await make_node("Lonely")
+        result = await mcp.get_prompt("curate_catalogue")
+        text = result.messages[0].content.text
+        assert "Curation report" in text and "orphans (1)" in text and node_id in text
+        # Reviews are a person's; this prompt points to review_queue instead.
+        assert "unverified" not in text and "review_queue" in text
+
+    @pytest.mark.asyncio
+    async def test_briefing_prompt_by_tag_then_by_text(self):
+        from kyo_mcp.mcp_server import mcp
+
+        tagged = await make_node("Tagged Decision", tags=["borealis"])
+        result = await mcp.get_prompt("project_briefing", {"project": "borealis"})
+        text = result.messages[0].content.text
+        assert "tagged `borealis`" in text and tagged in text
+
+        untagged = await make_node("Notes on Torii setup")
+        result = await mcp.get_prompt("project_briefing", {"project": "torii"})
+        text = result.messages[0].content.text
+        assert "matching `torii`" in text and untagged in text
+
+
+class TestMoveKyoNode:
+    @pytest.mark.asyncio
+    async def test_retitle_suggests_a_move_and_move_follows(self):
+        node = await make_node("Before")
+        other = await make_node("Pointer")
+        await link_kyo_nodes(other, node, "references")
+        hint = await update_kyo_node(node, title="After")
+        assert "move_kyo_node" in hint and "concept/before.md" in hint
+        assert "move_kyo_node" not in await update_kyo_node(node, tags=["x"])
+
+        result = await move_kyo_node(node)
+        assert "concept/before.md -> concept/after.md" in result
+        assert other in result
+        assert get_concept_by_id(node)["bundle_path"] == "concept/after"
+        assert "already at concept/after.md" in await move_kyo_node(node)
+
+    @pytest.mark.asyncio
+    async def test_move_errors_are_tool_errors(self):
+        node = await make_node("Mine")
+        taken = await make_node("Theirs")
+        with pytest.raises(ToolError, match="already taken"):
+            await move_kyo_node(node, "concept/theirs")
+        with pytest.raises(ToolError, match="not found"):
+            await move_kyo_node("nonexistent")
+        assert get_concept_by_id(taken)["bundle_path"] == "concept/theirs"

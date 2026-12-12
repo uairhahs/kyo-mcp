@@ -21,12 +21,13 @@ import logging
 import os
 import sys
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
 from kyo_mcp import store
 from kyo_mcp.bundle_format import is_valid_kyo_id, strip_links_block
-from kyo_mcp.common import GENERATOR, now_iso
+from kyo_mcp.common import GENERATOR, now_iso, parse_instant
 from kyo_mcp.database import (
     clear_hindsight_operation,
     clear_pending_deletion,
@@ -113,6 +114,46 @@ def hindsight_tags(concept: OKFConcept) -> List[str]:
     if not is_current_status(concept.status):
         tags.append(NOT_CURRENT_TAG)
     return tags
+
+
+def _node_id(concept: OKFConcept) -> str:
+    """The concept's node id. Every concept in the catalogue has one; a
+    concept read from a bundle without `x-kyo-id` is given one when it is
+    indexed, before anything syncs it."""
+    if not concept.id:
+        raise ValueError("concept has no node id")
+    return concept.id
+
+
+def hindsight_item(concept: OKFConcept, content: str) -> Dict[str, Any]:
+    """The retain item for a concept, its content as hindsight_content
+    gives it.
+
+    `context` tells Hindsight's extraction what kind of note the text is.
+    `timestamp` is when the knowledge was written (`generated.at`), so a
+    fact's date is not the time it happened to be synced; it is sent only
+    when it is a valid OKF timestamp, since Hindsight rejects the whole
+    retain over one it can't parse. Neither is in the content hash, so
+    adding them didn't resync every node at once: the title is part of the
+    content and `generated.at` changes whenever the content does. A change
+    of type alone reaches the context with the node's next content change."""
+    item: Dict[str, Any] = {
+        "content": content,
+        "context": f"{concept.type} note: {concept.title}",
+        "tags": hindsight_tags(concept),
+        "importance": 5,
+        # Provenance back to the source kyo node. Without this, a recalled
+        # memory is just text with nothing to connect it back to the node it
+        # came from, so materialize_from_hindsight cannot tell a resync of an
+        # existing node from a brand new one and would create a duplicate on
+        # every call instead of touching the original.
+        "document_id": concept.id,
+        "metadata": {"okf_id": concept.id, "concept_type": concept.type},
+    }
+    written = parse_instant(concept.generated.at) if concept.generated else None
+    if written is not None:
+        item["timestamp"] = written.isoformat()
+    return item
 
 
 # Every call into Hindsight sets this timeout: without one, a slow or
@@ -282,7 +323,7 @@ class BridgeLayer:
 
     def __init__(
         self,
-        db_path: Optional[str] = None,
+        db_path: Optional[Path] = None,
         hindsight_url: Optional[str] = None,
         hindsight_api_key: Optional[str] = None,
         hindsight_namespace: Optional[str] = None,
@@ -411,8 +452,9 @@ class BridgeLayer:
             True if sync was successful, False otherwise
         """
         try:
+            node_id = _node_id(concept)
             if not is_current_status(concept.status):
-                previous_id = get_mnemosyne_memory_id(concept.id, db_path=self.db_path)
+                previous_id = get_mnemosyne_memory_id(node_id, db_path=self.db_path)
                 if not previous_id:
                     return True
                 try:
@@ -421,13 +463,13 @@ class BridgeLayer:
                     self._fail(MNEMOSYNE_NOT_INSTALLED)
                     return False
                 await asyncio.to_thread(forget, previous_id)
-                set_mnemosyne_memory_id(concept.id, None, db_path=self.db_path)
-                set_sync_hash(concept.id, "mnemosyne", None, db_path=self.db_path)
-                logger.info(f"Removed retired concept {concept.id} from Mnemosyne")
+                set_mnemosyne_memory_id(node_id, None, db_path=self.db_path)
+                set_sync_hash(node_id, "mnemosyne", None, db_path=self.db_path)
+                logger.info(f"Removed retired concept {node_id} from Mnemosyne")
                 return True
 
             if body is None:
-                row = get_concept_by_id(concept.id, db_path=self.db_path) or {}
+                row = get_concept_by_id(node_id, db_path=self.db_path) or {}
                 body = row.get("body_text")
             # mnemosyne.remember()'s first argument must be a plain string:
             # it calls content.encode() internally, so passing a
@@ -438,10 +480,8 @@ class BridgeLayer:
             # Skip if this exact content was already synced, rather than
             # storing a duplicate memory on every sync_all call.
             new_hash = _content_hash(content)
-            if get_sync_hash(concept.id, "mnemosyne", db_path=self.db_path) == new_hash:
-                logger.info(
-                    f"Skipping {concept.id}: unchanged since last Mnemosyne sync"
-                )
+            if get_sync_hash(node_id, "mnemosyne", db_path=self.db_path) == new_hash:
+                logger.info(f"Skipping {node_id}: unchanged since last Mnemosyne sync")
                 return True
 
             # Imported only once there is something to sync: the import
@@ -458,7 +498,7 @@ class BridgeLayer:
                 remember,
                 content,
                 metadata={
-                    "okf_id": concept.id,
+                    "okf_id": node_id,
                     "concept_type": concept.type,
                     "tags": concept.tags or [],
                     # OKFConcept has no created_at field; generated.at is
@@ -469,12 +509,12 @@ class BridgeLayer:
             # The node's content changed, so its previous memory is stale;
             # forgetting it keeps one memory per node instead of one per
             # edit.
-            previous_id = get_mnemosyne_memory_id(concept.id, db_path=self.db_path)
+            previous_id = get_mnemosyne_memory_id(node_id, db_path=self.db_path)
             if previous_id and previous_id != memory_id:
                 await asyncio.to_thread(forget, previous_id)
-            set_mnemosyne_memory_id(concept.id, memory_id, db_path=self.db_path)
-            set_sync_hash(concept.id, "mnemosyne", new_hash, db_path=self.db_path)
-            logger.info(f"Synced concept {concept.id} to Mnemosyne")
+            set_mnemosyne_memory_id(node_id, memory_id, db_path=self.db_path)
+            set_sync_hash(node_id, "mnemosyne", new_hash, db_path=self.db_path)
+            logger.info(f"Synced concept {node_id} to Mnemosyne")
             return True
 
         except Exception as e:
@@ -594,27 +634,26 @@ class BridgeLayer:
             check_hindsight_operation to find out when it has.
         """
         try:
+            node_id = _node_id(concept)
             if body is None:
-                row = get_concept_by_id(concept.id, db_path=self.db_path) or {}
+                row = get_concept_by_id(node_id, db_path=self.db_path) or {}
                 body = row.get("body_text")
             content = hindsight_content(concept, body)
 
             # Skip if this exact content was already synced (see the
             # matching check in sync_concept_to_mnemosyne for why).
             new_hash = _content_hash(content)
-            if get_sync_hash(concept.id, "hindsight", db_path=self.db_path) == new_hash:
-                logger.info(
-                    f"Skipping {concept.id}: unchanged since last Hindsight sync"
-                )
+            if get_sync_hash(node_id, "hindsight", db_path=self.db_path) == new_hash:
+                logger.info(f"Skipping {node_id}: unchanged since last Hindsight sync")
                 return True
 
             # Skip if there's already an in-flight submission for this exact
             # content, so retries before the first one resolves don't
             # duplicate the work.
-            existing = get_hindsight_operation(concept.id, db_path=self.db_path)
+            existing = get_hindsight_operation(node_id, db_path=self.db_path)
             if existing and existing[1] == new_hash:
                 logger.info(
-                    f"Skipping {concept.id}: operation {existing[0]} already "
+                    f"Skipping {node_id}: operation {existing[0]} already "
                     "in flight for this content; use check_hindsight_operation"
                 )
                 return True
@@ -624,56 +663,34 @@ class BridgeLayer:
             # id, which Hindsight treats as "return the existing
             # operation". Reusing an id against different content gets
             # HTTP 409 instead, which is why this is derived from new_hash
-            # rather than concept.id alone. Hindsight replays a known id
+            # rather than node_id alone. Hindsight replays a known id
             # even when that operation failed, or completed and its
             # document was deleted since, so a spent id is skipped for the
             # next one in its chain (see _hindsight_operation_id).
             operation_id, already = await self._hindsight_operation_id(
-                concept.id, new_hash
+                node_id, new_hash
             )
             if already:
-                set_sync_hash(concept.id, "hindsight", new_hash, db_path=self.db_path)
+                set_sync_hash(node_id, "hindsight", new_hash, db_path=self.db_path)
                 logger.info(
-                    f"Skipping {concept.id}: operation {operation_id} already "
+                    f"Skipping {node_id}: operation {operation_id} already "
                     "completed and its document is in Hindsight"
                 )
                 return True
 
+            item = hindsight_item(concept, content)
             response = await self._hindsight_request(
                 "POST",
                 "memories",
-                json={
-                    "items": [
-                        {
-                            "content": content,
-                            "tags": hindsight_tags(concept),
-                            "importance": 5,
-                            # Provenance back to the source kyo node.
-                            # Without this, a recalled memory is just text
-                            # with nothing to connect it back to the node
-                            # it came from, so materialize_from_hindsight
-                            # cannot tell a resync of an existing node from
-                            # a brand new one and would create a duplicate
-                            # on every call instead of touching the
-                            # original.
-                            "document_id": concept.id,
-                            "metadata": {
-                                "okf_id": concept.id,
-                                "concept_type": concept.type,
-                            },
-                        }
-                    ],
-                    "async": True,
-                    "operation_id": operation_id,
-                },
+                json={"items": [item], "async": True, "operation_id": operation_id},
             )
 
             if response.status_code in [200, 201]:
                 set_hindsight_operation(
-                    concept.id, operation_id, new_hash, db_path=self.db_path
+                    node_id, operation_id, new_hash, db_path=self.db_path
                 )
                 logger.info(
-                    f"Queued concept {concept.id} to Hindsight as operation {operation_id}"
+                    f"Queued concept {node_id} to Hindsight as operation {operation_id}"
                 )
                 return True
             self._fail(f"Hindsight API error: {response.status_code} - {response.text}")
@@ -975,7 +992,11 @@ class BridgeLayer:
                 stats["touched"] += 1
                 continue
 
-            title = result.get("context") or text[:80]
+            # A memory Kyo synced carries Kyo's own "<type> note: <title>"
+            # context, the same for every fact of that note, so it would
+            # title them all alike; only a native memory's context is used.
+            from_kyo = bool(metadata.get("okf_id"))
+            title = (not from_kyo and result.get("context")) or text[:80]
             concept_dict = {
                 "id": new_id,
                 "type": "concept",
@@ -1094,7 +1115,8 @@ class BridgeLayer:
         recorded = [
             (c.id, h)
             for c in concepts
-            if (h := get_sync_hash(c.id, "hindsight", db_path=self.db_path))
+            if c.id
+            and (h := get_sync_hash(c.id, "hindsight", db_path=self.db_path))
             and not get_hindsight_operation(c.id, db_path=self.db_path)
         ]
         held = await self._gather_limited(
@@ -1281,7 +1303,7 @@ class BridgeLayer:
                         if ok:
                             return True, None
                         return False, {
-                            "node_id": concept.id,
+                            "node_id": concept.id or "",
                             "system": "mnemosyne",
                             "error": sink[-1] if sink else "Mnemosyne sync failed",
                         }
@@ -1298,7 +1320,7 @@ class BridgeLayer:
                         if ok:
                             return True, None
                         return False, {
-                            "node_id": concept.id,
+                            "node_id": concept.id or "",
                             "system": "hindsight",
                             "error": sink[-1] if sink else "Hindsight sync failed",
                         }

@@ -1,7 +1,6 @@
 """Store safety: writes from several processes at once, and refusing a
 refresh that would drop most of the catalogue (kyo_mcp/store.py)."""
 
-import fcntl
 import json
 import os
 import subprocess
@@ -16,6 +15,31 @@ from kyo_mcp.cli import run as cli_run
 from mcp.server.mcpserver.exceptions import ToolError
 
 PKG_DIR = Path(__file__).parent.parent
+
+
+def can_lock(path: Path) -> bool:
+    """Whether a new descriptor can take the store's lock right now,
+    without waiting."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return False
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            return True
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    finally:
+        os.close(fd)
 
 
 def save(node_id, title, body=None):
@@ -95,17 +119,8 @@ def test_lock_is_reentrant_and_released():
         with store.locked():
             save("kyo-a", "A")  # takes the lock again inside
         # Still held: another open file description can't take it.
-        fd = os.open(lock_file, os.O_RDWR)
-        try:
-            with pytest.raises(BlockingIOError):
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        finally:
-            os.close(fd)
-    fd = os.open(lock_file, os.O_RDWR)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # released
-    finally:
-        os.close(fd)
+        assert not can_lock(lock_file)
+    assert can_lock(lock_file)  # released
     assert store._held == {}
 
 

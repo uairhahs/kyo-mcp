@@ -9,6 +9,7 @@ READ_ONLY = {
     "get_kyo_node",
     "get_node_links",
     "find_path",
+    "get_neighborhood",
     "search_knowledge",
     "catalogue_stats",
     "get_node_trust_status",
@@ -19,6 +20,7 @@ READ_ONLY = {
 }
 DESTRUCTIVE = {
     "update_kyo_node",
+    "move_kyo_node",
     "delete_kyo_node",
     "unlink_kyo_nodes",
     "sync_all_to_memory_systems",
