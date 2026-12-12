@@ -25,6 +25,13 @@ def setup_test_env(tmp_path, monkeypatch):
     # on; a real URL from the shell must never reach a test. Tests of the
     # Hindsight-less setup delete this.
     monkeypatch.setenv("HINDSIGHT_API_BASE_URL", "http://hindsight.test:8888")
+    # Nothing answers at that URL; skip the one-off /health probe
+    # (test_bridge tests probe_hindsight itself).
+    import kyo_mcp.bridge as bridge_mod
+
+    monkeypatch.setattr(
+        bridge_mod, "_verified_hindsight_urls", {"http://hindsight.test:8888"}
+    )
     monkeypatch.setenv("KYO_DB_PATH", str(tmp_path / "test_kyo_catalog.db"))
     yield tmp_path
     db_mod.close_connections()

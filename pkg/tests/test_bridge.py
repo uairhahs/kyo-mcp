@@ -1226,3 +1226,108 @@ class TestConcurrentSyncErrors:
         assert "boom-n1" in failed["n1"]["error"]
         assert "boom-n3" in failed["n3"]["error"]
         assert "2 sync failure(s)" in bridge.last_error
+
+
+class TestHindsightHealthProbe:
+    """The one-off GET /health that tells Hindsight from another service on
+    the configured port (backlog item 3). conftest marks the test URL as
+    verified; these tests use other URLs so the probe runs."""
+
+    URL = "http://not-hindsight.test:8888"
+
+    def _send(self, response=None, error=None):
+        mock = AsyncMock()
+        if error is not None:
+            mock.side_effect = error
+        else:
+            mock.return_value = response
+        return patch("httpx.AsyncClient.send", mock)
+
+    @pytest.mark.asyncio
+    async def test_hindsight_health_passes(self):
+        import httpx
+        from kyo_mcp.bridge import probe_hindsight
+
+        ok = httpx.Response(200, json={"status": "healthy", "database": "connected"})
+        with self._send(ok):
+            assert await probe_hindsight(self.URL, {}) is None
+
+    @pytest.mark.asyncio
+    async def test_other_service_is_named(self):
+        import httpx
+        from kyo_mcp.bridge import probe_hindsight
+
+        resilio = httpx.Response(
+            400, text="\r\ninvalid request", headers={"content-type": "text/plain"}
+        )
+        with self._send(resilio):
+            problem = await probe_hindsight(self.URL, {})
+        assert self.URL in problem
+        assert "doesn't look like a Hindsight API" in problem
+        assert "HINDSIGHT_API_BASE_URL" in problem
+
+    @pytest.mark.asyncio
+    async def test_unreachable_is_named(self):
+        import httpx
+        from kyo_mcp.bridge import probe_hindsight
+
+        with self._send(error=httpx.ConnectError("Connection refused")):
+            problem = await probe_hindsight(self.URL, {})
+        assert problem.startswith(f"Can't reach Hindsight at {self.URL}")
+
+    @pytest.mark.asyncio
+    async def test_sync_fails_clearly_and_sends_nothing(self):
+        import httpx
+
+        bridge = BridgeLayer(hindsight_url=self.URL)
+        bad = httpx.Response(404, text="Not Found")
+        with (
+            self._send(bad),
+            patch("httpx.AsyncClient.request", new_callable=AsyncMock) as request,
+        ):
+            ok = await bridge.sync_concept_to_hindsight(_concept())
+        assert ok is False
+        assert "doesn't look like a Hindsight API" in bridge.last_error
+        request.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_success_is_probed_once(self):
+        import httpx
+
+        bridge = BridgeLayer(hindsight_url="http://fresh-hindsight.test:8888")
+        ok = httpx.Response(200, json={"status": "healthy"})
+        with (
+            self._send(ok) as send,
+            patch(
+                "httpx.AsyncClient.request",
+                new_callable=AsyncMock,
+                return_value=_mock_response(200, hindsight.recall_response([])),
+            ),
+        ):
+            await bridge.recall_from_hindsight("a")
+            await bridge.recall_from_hindsight("b")
+        assert send.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_sync_all_reports_it_once_and_skips_hindsight(self):
+        import httpx
+        from kyo_mcp.database import create_concept
+
+        create_concept({"id": "n1", "type": "concept", "title": "One"})
+        create_concept({"id": "n2", "type": "concept", "title": "Two"})
+        bridge = BridgeLayer(hindsight_url=self.URL)
+        with (
+            self._send(httpx.Response(400, text="invalid request")),
+            patch.object(
+                BridgeLayer, "sync_concept_to_mnemosyne", AsyncMock(return_value=True)
+            ),
+            patch.object(
+                BridgeLayer, "sync_concept_to_hindsight", AsyncMock(return_value=True)
+            ) as to_hindsight,
+        ):
+            stats = await bridge.sync_all_concepts()
+        assert stats["hindsight"] == "unreachable"
+        assert self.URL in stats["hindsight_error"]
+        assert stats["hindsight_success"] == 0
+        to_hindsight.assert_not_called()
+        assert bridge.last_error.startswith(stats["hindsight_error"])

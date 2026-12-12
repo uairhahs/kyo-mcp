@@ -427,6 +427,11 @@ export HINDSIGHT_API_KEY=...   # only if your instance requires one
 curl "$HINDSIGHT_API_BASE_URL/v1/default/banks"
 ```
 
+Before its first Hindsight request, Kyo checks that `GET /health` at that
+URL answers like Hindsight (a JSON `status`). If another service answers on
+that port, or nothing does, Hindsight calls fail with a message naming the
+URL, and `sync_all_to_memory_systems` skips Hindsight and says why once.
+
 Syncing is asynchronous: `sync_to_hindsight` queues the node and returns,
 and `check_hindsight_sync_status` or the next `sync_all_to_memory_systems`
 records when extraction finishes. Unchanged nodes are skipped, and the

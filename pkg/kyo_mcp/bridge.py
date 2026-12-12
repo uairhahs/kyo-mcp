@@ -203,6 +203,54 @@ def hindsight_configured() -> bool:
     return bool(os.environ.get("HINDSIGHT_API_BASE_URL", "").strip())
 
 
+# How long the one-off /health probe may take. Short: it only has to tell
+# Hindsight from whatever else answers on that port.
+HEALTH_TIMEOUT = 10.0
+
+# Hindsight base URLs that have answered /health like Hindsight, so each
+# process checks a URL once, not before every request.
+_verified_hindsight_urls: set[str] = set()
+
+
+class HindsightUnreachable(RuntimeError):
+    """HINDSIGHT_API_BASE_URL is set, but nothing that looks like Hindsight
+    answers there."""
+
+
+async def probe_hindsight(url: str, headers: Dict[str, str]) -> Optional[str]:
+    """Check that `url` serves the Hindsight API: GET /health must answer
+    with a JSON object that has a `status`. Returns None if it does, else
+    a message naming the URL and what answered instead.
+
+    Without this, pointing HINDSIGHT_API_BASE_URL at another service (on
+    taizo, port 8888 is Resilio Sync's web UI) gave errors like `400 -
+    invalid request`, which read as a bug in Kyo's payload. Sent with
+    `client.send`, not `client.request`, so tests that mock the API's
+    requests in order never see it."""
+    hint = "check HINDSIGHT_API_BASE_URL"
+    try:
+        async with httpx.AsyncClient() as client:
+            request = client.build_request(
+                "GET", f"{url}/health", headers=headers, timeout=HEALTH_TIMEOUT
+            )
+            response = await client.send(request)
+    except httpx.HTTPError as e:
+        return f"Can't reach Hindsight at {url} ({type(e).__name__}: {e}); {hint}"
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or "status" not in data:
+        kind = response.headers.get("content-type", "unknown content type")
+        return (
+            f"{url} doesn't look like a Hindsight API: GET /health answered "
+            f"{response.status_code} ({kind}) without a JSON status; {hint}"
+        )
+    if data["status"] != "healthy":
+        logger.warning(f"Hindsight at {url} reports status {data['status']!r}")
+    return None
+
+
 class HindsightNotConfigured(RuntimeError):
     """A Hindsight call was made with no HINDSIGHT_API_BASE_URL set."""
 
@@ -305,15 +353,29 @@ class BridgeLayer:
         json: Optional[Dict[str, Any]] = None,
         timeout: float = LLM_TIMEOUT,
     ) -> httpx.Response:
+        url = self._bank_url(path)
+        await self._ensure_hindsight()
         kwargs = {
             "json": json,
             "headers": self._hindsight_headers(),
             "timeout": timeout,
         }
         if self._client is not None:
-            return await self._client.request(method, self._bank_url(path), **kwargs)
+            return await self._client.request(method, url, **kwargs)
         async with httpx.AsyncClient() as client:
-            return await client.request(method, self._bank_url(path), **kwargs)
+            return await client.request(method, url, **kwargs)
+
+    async def _ensure_hindsight(self) -> None:
+        """Probe the configured URL once per process (see probe_hindsight)
+        and raise HindsightUnreachable if it isn't Hindsight. A failure
+        isn't remembered, so the next call checks again."""
+        url = self.hindsight_url
+        if url is None or url in _verified_hindsight_urls:
+            return
+        problem = await probe_hindsight(url, self._hindsight_headers())
+        if problem:
+            raise HindsightUnreachable(problem)
+        _verified_hindsight_urls.add(url)
 
     async def _gather_limited(self, coros: List[Any]) -> List[Any]:
         """Run coroutines concurrently, at most HINDSIGHT_CONCURRENCY at once."""
@@ -1159,6 +1221,18 @@ class BridgeLayer:
             "deletions_failed": 0,
             "errors": [],
         }
+        # Check the URL once up front: if it isn't Hindsight, say so once
+        # and skip Hindsight, not fail every node with the same message.
+        unreachable: Optional[str] = None
+        if hindsight:
+            try:
+                await self._ensure_hindsight()
+            except HindsightUnreachable as e:
+                unreachable = str(e)
+                hindsight = False
+                stats["hindsight"] = "unreachable"
+                stats["hindsight_error"] = unreachable
+                logger.error(unreachable)
         try:
             rows = query_catalog(db_path=self.db_path)
             concepts = [OKFConcept.model_validate(c) for c in rows]
@@ -1279,6 +1353,10 @@ class BridgeLayer:
             else:
                 # Keep a deletion failure visible if nothing later replaced it.
                 self.last_error = deletion_error
+            if unreachable:
+                self.last_error = "; ".join(
+                    filter(None, [unreachable, self.last_error])
+                )
 
             logger.info(
                 f"Synced {stats['total']} concepts: {stats['mnemosyne_success']} to "
