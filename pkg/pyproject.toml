@@ -1,6 +1,6 @@
 [project]
 name = "kyo-mcp"
-version = "0.3.5"
+version = "0.3.6"
 description = "An MCP server that keeps a knowledge graph as an Open Knowledge Format (OKF) v0.3 bundle."
 readme = "README.md"
 license = "MPL-2.0"
