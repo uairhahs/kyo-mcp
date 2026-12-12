@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.6 (2026-12-12)
+
+### Changed
+
+- Every MCP tool now rejects arguments it doesn't declare, with an error
+  that lists the valid ones, and its input schema says
+  `additionalProperties: false`. A misnamed argument used to be dropped
+  without a word, so the tool ran on its default and gave a plausible but
+  wrong answer. A caller that sends extra arguments now gets an error.
+- Before its first Hindsight request, Kyo checks that `GET /health` at
+  `HINDSIGHT_API_BASE_URL` answers like Hindsight. If not, Hindsight calls
+  fail with a message naming the URL, instead of errors like
+  `400 - invalid request` from whatever service answered, and
+  `sync_all_to_memory_systems` skips Hindsight and reports it once
+  (`hindsight: "unreachable"` and `hindsight_error`) rather than failing
+  every node.
+
+### Fixed
+
+- `search_knowledge` accepts `query` as another name for `search_term`.
+  Agents often send `query`, which the server dropped without a word, so
+  every search listed the newest concepts instead
+  (`Found N result(s) for: ""`).
+
 ## 0.3.5 (2026-12-10)
 
 ### Added

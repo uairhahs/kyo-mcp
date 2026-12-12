@@ -253,6 +253,46 @@ class TestSearchKnowledge:
         assert "Searchable Node" in result
 
     @pytest.mark.asyncio
+    async def test_search_accepts_query_alias(self):
+        # Agents tend to send `query`; the server used to drop it silently
+        # and list the newest nodes instead.
+        from kyo_mcp.mcp_server import mcp
+
+        await make_node("Searchable Node")
+        await make_node("Unrelated Node")
+        result = await mcp.call_tool(
+            "search_knowledge", {"query": "Searchable", "limit": 5}
+        )
+        text = str(result)
+        assert 'for: \\"Searchable\\"' in text or 'for: "Searchable"' in text
+        assert "Searchable Node" in text
+        assert "Unrelated Node" not in text
+
+    @pytest.mark.asyncio
+    async def test_unknown_argument_is_rejected(self):
+        from kyo_mcp.mcp_server import mcp
+
+        with pytest.raises(ToolError) as err:
+            await mcp.call_tool("search_knowledge", {"q": "Searchable"})
+        assert "no argument(s) q" in str(err.value)
+        assert "search_term" in str(err.value)
+
+    @pytest.mark.asyncio
+    async def test_every_tool_forbids_unknown_arguments(self):
+        from kyo_mcp.mcp_server import mcp
+
+        for tool in mcp._tool_manager.list_tools():
+            assert tool.parameters.get("additionalProperties") is False, tool.name
+
+    @pytest.mark.asyncio
+    async def test_search_term_wins_over_query(self):
+        await make_node("Alpha Node")
+        await make_node("Beta Node")
+        result = await search_knowledge(search_term="Alpha", query="Beta")
+        assert "Alpha Node" in result
+        assert "Beta Node" not in result
+
+    @pytest.mark.asyncio
     async def test_search_by_type(self):
         await make_node("Type Test", concept_type="dataset")
         result = await search_knowledge(search_term="Type Test", concept_type="dataset")

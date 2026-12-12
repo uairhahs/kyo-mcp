@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.5" src="https://img.shields.io/badge/version-0.3.5-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.6" src="https://img.shields.io/badge/version-0.3.6-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -187,7 +187,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.5
+  by: kyo-mcp/0.3.6
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -426,6 +426,11 @@ export HINDSIGHT_API_BASE_URL=http://your-hindsight-host:8888
 export HINDSIGHT_API_KEY=...   # only if your instance requires one
 curl "$HINDSIGHT_API_BASE_URL/v1/default/banks"
 ```
+
+Before its first Hindsight request, Kyo checks that `GET /health` at that
+URL answers like Hindsight (a JSON `status`). If another service answers on
+that port, or nothing does, Hindsight calls fail with a message naming the
+URL, and `sync_all_to_memory_systems` skips Hindsight and says why once.
 
 Syncing is asynchronous: `sync_to_hindsight` queues the node and returns,
 and `check_hindsight_sync_status` or the next `sync_all_to_memory_systems`
