@@ -362,6 +362,7 @@ def create_concept(
     validated = OKFConcept.model_validate(concept_dict)
     if not validated.id:
         raise ValueError("Concept id is required")
+    concept_id: str = validated.id
     new_verified = [v.model_dump(exclude_none=True) for v in validated.verified or []]
     connection = get_connection(db_path)
 
@@ -421,7 +422,7 @@ def create_concept(
                 """,
                 row,
             )
-        _sync_concept_tags(connection, validated.id, validated.tags or [])
+        _sync_concept_tags(connection, concept_id, validated.tags or [])
 
 
 def update_concept(
@@ -436,10 +437,13 @@ def update_concept(
         current = get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
             return None
-        if markdown_body is None:
-            markdown_body = current.get("body_text") or ""
+        body: str = (
+            markdown_body
+            if markdown_body is not None
+            else current.get("body_text") or ""
+        )
         merged = {**current, **changes, "id": concept_id}
-        create_concept(merged, markdown_body, update_existing=True, db_path=db_path)
+        create_concept(merged, body, update_existing=True, db_path=db_path)
         return get_concept_by_id(concept_id, db_path=db_path)
 
 
@@ -854,7 +858,10 @@ def get_sync_hash(
 
 
 def set_sync_hash(
-    node_id: str, system: str, content_hash: str, db_path: Optional[Path] = None
+    node_id: str,
+    system: str,
+    content_hash: Optional[str],
+    db_path: Optional[Path] = None,
 ) -> None:
     """Record that `content_hash` is what's currently synced to `system`
     for this node, so a future sync with the same hash can be skipped."""

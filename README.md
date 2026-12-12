@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.6" src="https://img.shields.io/badge/version-0.3.6-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.7" src="https://img.shields.io/badge/version-0.3.7-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -187,7 +187,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.6
+  by: kyo-mcp/0.3.7
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -248,6 +248,7 @@ not as successful results containing error text.
 | `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`         |
 | `get_kyo_node`       | The node's file as stored, or Turtle RDF                                                                         |
 | `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. Content changes refresh `generated`   |
+| `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it     |
 | `delete_kyo_node`    | Delete a node, its links and its synced memories                                                                 |
 | `search_knowledge`   | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only` |
 | `catalogue_stats`    | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags         |
@@ -261,6 +262,7 @@ not as successful results containing error text.
 | `unlink_kyo_nodes` | Remove links between two nodes                |
 | `get_node_links`   | A node's incoming and outgoing links          |
 | `find_path`        | The shortest chain of links between two nodes |
+| `get_neighborhood` | The nodes within a few links of one node      |
 
 **Trust and curation**
 
@@ -294,6 +296,24 @@ least one is available)
 | `sync_to_mnemosyne`           | Add a node to spaced repetition                                               |
 | `sync_all_to_memory_systems`  | Sync every changed node, and remove the memories of nodes deleted outside Kyo |
 
+### Resources and prompts
+
+A client can attach these to a conversation without a tool call:
+
+| Resource               | What it holds                                         |
+| ---------------------- | ----------------------------------------------------- |
+| `kyo://node/{node_id}` | A node's concept file and a summary of its links      |
+| `kyo://lint`           | The curation report (`lint_catalogue`)                |
+| `kyo://stats`          | Totals by type, status, trust and freshness, top tags |
+
+And offers three prompts, ready-made tasks a person can pick:
+
+| Prompt                       | What it asks for                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `curate_catalogue`           | Fix what an agent can: broken links, stale content, orphans, missing descriptions                          |
+| `review_queue [count]`       | Take you through the concepts waiting for your review, checking each one; it records only what you confirm |
+| `project_briefing <project>` | A briefing on a project from the nodes tagged with it (or matching it)                                     |
+
 ## Command line
 
 `kyo-cli` works on the same catalogue, prints JSON, and exits 1 with a JSON
@@ -315,8 +335,11 @@ create_link <source> <target> <relation>
 delete_link <source> <target> [--relation REL]   (alias: unlink_concepts)
 get_links <id> [--direction in|out|both]
 find_path <source> <target> [--undirected]
+neighborhood <id> [--depth N] [--direction in|out|both] [--limit N]
 trust_status <id>
 verify_concept <id> [--by NAME]
+review [--limit N] [--by NAME] [--list]
+move_concept <id> [--to PATH]
 delete_concept <id> [--local-only]
 refresh [--allow-mass-removal]
 lint [--check NAME ...] [--limit N] [--strict]
@@ -461,6 +484,7 @@ for example).
 ```bash
 cd pkg
 uv run pytest                     # the suite, including the OKF sample bundles
+uv run pyright                    # types, for the package and the CLI
 trunk check --no-fix              # linters (see .trunk/trunk.yaml)
 ```
 

@@ -328,6 +328,22 @@ async def test_create_update_links_path_and_trust_status(capsys):
     assert code == 0 and undir["found"] is True
     assert [s["direction"] for s in undir["steps"]] == ["backward", "backward"]
 
+    code, near, _ = await run_cli(capsys, "neighborhood", b_id, "--depth", "1")
+    assert code == 0 and near["total"] == 2
+    assert {(n["id"], n["direction"]) for n in near["nodes"]} == {
+        (a_id, "in"),
+        (c_id, "out"),
+    }
+    code, _, err = await run_cli(capsys, "neighborhood", "kyo-missing")
+    assert code == 1 and "not found" in err["error"]
+
+    code, moved, _ = await run_cli(capsys, "move_concept", c_id, "--to", "archive/c")
+    assert code == 0 and moved["to"] == "archive/c" and b_id in moved["updated"]
+    code, path, _ = await run_cli(capsys, "find_path", a_id, c_id)
+    assert path["found"] is True  # the link followed the move
+    code, _, err = await run_cli(capsys, "move_concept", c_id, "--to", "../x")
+    assert code == 1 and "not a valid" in err["error"]
+
     code, unlinked, _ = await run_cli(
         capsys, "delete_link", a_id, b_id, "--relation=depends_on"
     )

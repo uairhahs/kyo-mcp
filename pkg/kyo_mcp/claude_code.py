@@ -135,7 +135,8 @@ def read_memories(memory_dir: Path) -> List[Dict[str, Any]]:
         if file.name == "MEMORY.md" or file.name.startswith("."):
             continue
         meta, body = _split(file.read_text(encoding="utf-8"))
-        nested = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+        raw_nested = meta.get("metadata")
+        nested = raw_nested if isinstance(raw_nested, dict) else {}
         name = str(meta.get("name") or file.stem)
         kind = nested.get("type") or meta.get("type")
         modified = nested.get("modified") or meta.get("modified")

@@ -61,7 +61,8 @@ replaced by their successors. Pass `tags=[...]` (with or without a
 to see what types and tags are in use.
 
 Then read what matters with `mcp__kyo__get_kyo_node(node_id)`, and follow
-`mcp__kyo__get_node_links(node_id)` to related concepts. Treat what you
+`mcp__kyo__get_node_links(node_id)` to related concepts (or
+`mcp__kyo__get_neighborhood(node_id, depth=2)` for the wider cluster). Treat what you
 find as a lead, not ground truth: check `generated.at`, `stale_after` and
 the trust tier (`mcp__kyo__get_node_trust_status`), and verify anything
 load-bearing against the live system before acting on it.
@@ -93,6 +94,9 @@ no longer counts, because the reviewer never read the new text (OKF §5.3);
 tags, status, dates, sources and ontology don't affect that. When something
 is replaced rather than corrected, create the new concept and set the old
 one to `status="deprecated"` with `superseded_by` naming the new id.
+A retitled or retyped concept keeps its file path;
+`mcp__kyo__move_kyo_node(node_id)` moves it to match, and rewrites the links
+that pointed at the old path.
 
 Link related concepts with `mcp__kyo__link_kyo_nodes(source_id, target_id,
 relation_type)`. Relations in use: `references` (the default), `depends_on`,
@@ -106,7 +110,9 @@ Unverified, Machine-Confirmed or Human-Reviewed, counting only reviews newer
 than the last content change. `mcp__kyo__verify_kyo_node` records a human
 review: call it only when the user says they have reviewed the concept, and
 it asks them to confirm in the client. If the client can't ask, the user
-runs `kyo-cli verify_concept <node_id>` in a terminal. Never mark your own
+runs `kyo-cli verify_concept <node_id>` in a terminal. To work through what
+waits for review, the user picks the `review_queue` prompt or runs
+`kyo-cli review`. Never mark your own
 work as reviewed.
 
 ## Housekeeping

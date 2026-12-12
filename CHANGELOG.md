@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.3.7 (2026-12-12)
+
+### Added
+
+- `get_neighborhood` (MCP tool) and `kyo-cli neighborhood`: the nodes
+  within `depth` links of a node (1 to 4, default 2), nearest first, each
+  with the link it was reached by. It explores the cluster around a node
+  without knowing the other end, which `find_path` needs.
+- `move_kyo_node` (MCP tool) and `kyo-cli move_concept`: move a concept's
+  file, by default to the `<type>/<title>` path a retitled or retyped
+  concept would get if it were new. Every inline link, `x-kyo-links` entry
+  and path field that reached the old path is rewritten to reach the new
+  one, in the same absolute or relative form, and the moved file's own
+  relative links follow it. `update_kyo_node` says when a new title or
+  type no longer matches the file's path.
+- MCP resources: `kyo://node/{node_id}` (a node's concept file),
+  `kyo://lint` (the curation report) and `kyo://stats` (the catalogue
+  overview), so a client can attach them without a tool call.
+- MCP prompts: `curate_catalogue` works through what an agent can fix
+  (broken links, stale content, orphans, missing descriptions), and
+  `project_briefing` briefs on a project from the nodes tagged with it.
+- A review path: the `review_queue` prompt and `kyo-cli review` take a
+  person through the concepts waiting for their review. Concepts changed
+  since their last review come first, then the kinds that steer agents
+  (feedback, conventions, decisions, user notes), then the most linked-to.
+  The prompt has the agent check each concept and record a review only
+  when the person confirms it (`verify_kyo_node` asks them). The CLI asks
+  at the terminal, or prints the queue with `--list`.
+
+### Changed
+
+- A concept retained in Hindsight now carries a `context` (its type and
+  title), which steers fact extraction, and a `timestamp` from
+  `generated.at` when that is a valid timestamp. A fact's date is now when
+  the knowledge was written, not when it was synced. Neither is part of the sync hash, so existing
+  nodes pick them up at their next content change rather than all
+  resyncing at once.
+- On Windows, the store's lock now holds across processes too (an
+  `msvcrt` byte lock), so the MCP server and the CLI can't write at once.
+  It used to lock only within one process.
+
+### Development
+
+- CI type-checks the package and the CLI with pyright
+  (`uv run pyright`), and runs the tests on macOS and Windows as well as
+  Linux.
+
 ## 0.3.6 (2026-12-12)
 
 ### Changed

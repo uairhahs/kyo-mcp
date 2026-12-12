@@ -18,8 +18,8 @@ import re
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import unquote
+from typing import Any, Dict, Iterable, List, Optional, Tuple, TypeGuard
+from urllib.parse import quote, unquote
 
 import yaml
 
@@ -60,6 +60,10 @@ _MARKDOWN_LINK = re.compile(
     r"(?<!!)\[(?:[^\]\\\n]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
 )
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# A link or an image, for rewriting a moved file's references.
+_LINK_OR_IMAGE = re.compile(
+    r"(!?)\[(?:[^\]\\\n]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
+)
 
 
 # --- Identity and paths ------------------------------------------------------
@@ -73,7 +77,7 @@ def path_derived_id(bundle_path: str) -> str:
     return f"kyo-{uuid.uuid5(_ID_NAMESPACE, bundle_path).hex[:12]}"
 
 
-def is_valid_kyo_id(value: object) -> bool:
+def is_valid_kyo_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(_ID_PATTERN.match(value))
 
 
@@ -83,7 +87,7 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:80].strip("-")
 
 
-def is_valid_bundle_path(path: Optional[str]) -> bool:
+def is_valid_bundle_path(path: Optional[str]) -> TypeGuard[str]:
     """A concept id (§2): relative, no `..`, no `.md`, not a reserved name,
     and no hidden segment (those are skipped when scanning)."""
     if not path or path.startswith("/") or path.endswith(".md"):
@@ -248,3 +252,107 @@ def append_links_block(body: str, entries: List[str]) -> str:
         body += "\n"
     lines = "\n".join(entries)
     return f"{body}\n{LINKS_START}\n## Links\n\n{lines}\n{LINKS_END}\n"
+
+
+# --- Moving a concept ----------------------------------------------------------
+
+
+def _ref_suffix(href: str) -> Tuple[str, str]:
+    """`href` split before its `#fragment` or `?query`, which a rewrite
+    keeps."""
+    cut = min(
+        (i for i in (href.find("#"), href.find("?")) if i >= 0), default=len(href)
+    )
+    return href[:cut], href[cut:]
+
+
+def _encoded(href: str) -> str:
+    """A path written as a link target: a space or parenthesis in it would
+    end the markdown link, and a space makes a path field read as prose."""
+    return quote(href, safe="/.-_~!$&'*+,;=:@")
+
+
+def _moved_ref(value: str, want: str, from_new: str, absolute: bool) -> str:
+    """A reference to concept path `want` from `from_new`, in the same style
+    as `value`: absolute (`/...`) or relative."""
+    _, suffix = _ref_suffix(value)
+    href = f"/{want}.md" if absolute else relative_link(want, from_new)
+    return _encoded(href) + suffix
+
+
+def _moved_file_ref(href: str, from_old: str, from_new: str) -> str:
+    """A relative reference to something that isn't a concept (an image, a
+    PDF), rewritten so it still reaches the same file once the file holding
+    it moves from `from_old` to `from_new`. Absolute and external
+    references, anchors, and ones that leave the bundle stay as they are."""
+    if from_old == from_new or href.startswith(("/", "#")) or _URL_SCHEME.match(href):
+        return href
+    base, suffix = _ref_suffix(href)
+    target = posixpath.normpath(
+        posixpath.join(posixpath.dirname(from_old), unquote(base))
+    )
+    if target.startswith("..") or target in (".", ""):
+        return href
+    rel = posixpath.relpath(target, posixpath.dirname(from_new) or ".")
+    return _encoded(rel if rel.startswith("../") else f"./{rel}") + suffix
+
+
+def rewrite_link(href: str, from_old: str, from_new: str, remap) -> str:
+    """An in-bundle markdown link (§6.1) or `x-kyo-links` target, rewritten
+    for a move: the file holding it moved from `from_old` to `from_new`
+    (the same path if it stayed), and `remap` gives each concept path's
+    new path. Unchanged when it still reaches the same concept."""
+    target = resolve_link(href, from_old)
+    if target is None:
+        return href
+    want = remap(target)
+    if resolve_link(href, from_new) == want:
+        return href
+    return _moved_ref(href, want, from_new, href.startswith("/"))
+
+
+def rewrite_path_field(
+    value: str,
+    from_old: str,
+    from_new: str,
+    remap,
+    exists_old,
+    exists_new,
+    fallback: bool,
+) -> str:
+    """A path field (§6.2) rewritten for a move, as rewrite_link does for a
+    link. A bare value that resolved from the bundle root (the v0.2 rule)
+    is written in the absolute form."""
+    target = resolve_path_field(value, from_old, exists_old, fallback)
+    if target is None:
+        return value
+    want = remap(target)
+    if resolve_path_field(value, from_new, exists_new, fallback) == want:
+        return value
+    absolute = value.startswith("/") or (
+        fallback
+        and not value.startswith(".")
+        and resolve_link(value, from_old) != target
+    )
+    return _moved_ref(value, want, from_new, absolute)
+
+
+def rewrite_body_links(body: str, from_old: str, from_new: str, remap) -> str:
+    """Every in-bundle markdown link in a body rewritten for a move (see
+    rewrite_link), leaving code and everything else as it is. In the moved
+    file itself, relative links and images that reach other files (not
+    concepts) are rewritten too, so they still reach them."""
+    code = [m.span() for m in _FENCED_CODE.finditer(body)]
+    code += [m.span() for m in _INLINE_CODE.finditer(body)]
+    out = body
+    for m in reversed(list(_LINK_OR_IMAGE.finditer(body))):
+        if any(a <= m.start() < b for a, b in code):
+            continue
+        href = m.group(2)
+        if not m.group(1) and resolve_link(href, from_old) is not None:
+            new = rewrite_link(href, from_old, from_new, remap)
+        else:
+            new = _moved_file_ref(href, from_old, from_new)
+        if new != href:
+            out = out[: m.start(2)] + new + out[m.end(2) :]
+    return out

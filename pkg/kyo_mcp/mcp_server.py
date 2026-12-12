@@ -20,24 +20,28 @@ import functools
 import ipaddress
 import itertools
 import logging
-from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
 from kyo_mcp import store
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
-from kyo_mcp.bundle_format import allows_root_fallback, declared_version, one_line
+from kyo_mcp.bundle_format import (
+    allows_root_fallback,
+    declared_version,
+    one_line,
+    suggested_path,
+)
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
-    get_all_links,
     get_concept_by_id,
     get_links,
     get_pending_deletion,
     query_catalog,
 )
+from kyo_mcp.graph import build_graph, neighborhood
 from kyo_mcp.lint import CHECKS
 from kyo_mcp.lint import lint_catalogue as lint_catalogue_report
 from kyo_mcp.okf_schema import (
@@ -52,6 +56,7 @@ from kyo_mcp.okf_schema import (
 )
 from kyo_mcp.okf_schema import trust_tier as compute_trust_tier
 from kyo_mcp.ontology import OntologyAnnotation, export_to_rdf_turtle
+from kyo_mcp.review import review_queue as review_queue_rows
 from mcp.server.elicitation import (
     AcceptedElicitation,
     CancelledElicitation,
@@ -114,17 +119,6 @@ async def _blocking(fn, *args, **kwargs):
     while when another process holds it; on the event loop that would
     stall every other client of an HTTP server."""
     return await asyncio.to_thread(fn, *args, **kwargs)
-
-
-def build_graph(db_path: Optional[Path] = None) -> nx.MultiDiGraph:
-    """Build a fresh directed graph of every concept and link. A multigraph,
-    since two nodes can be linked by several relation types."""
-    graph = nx.MultiDiGraph()
-    for node in query_catalog(db_path=db_path, include_body=False):
-        graph.add_node(node["id"], title=node.get("title"), type=node["type"])
-    for link in get_all_links(db_path=db_path):
-        graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
-    return graph
 
 
 def _require_node(node_id: str) -> Dict[str, Any]:
@@ -338,6 +332,9 @@ async def update_kyo_node(
     the trust tier (OKF §5.3). Changing only tags, status, resource,
     stale_after, superseded_by, sources or ontology keeps both. Verification
     history is kept.
+
+    The node's file keeps its path when its title or type changes; use
+    move_kyo_node to move it.
     """
     requested = {
         "title": title,
@@ -385,7 +382,55 @@ async def update_kyo_node(
             return store.save_concept(merged, body, _refresh=False)
 
     updated = await _blocking(_update)
-    return f"Node {node_id} updated ({updated['title']})"
+    output = f"Node {node_id} updated ({updated['title']})"
+    if {"title", "type"} & set(changes):
+        suggested = suggested_path(updated["type"], updated.get("title"), node_id)
+        if suggested != updated["bundle_path"]:
+            output += (
+                f". Its file stays at {updated['bundle_path']}.md; "
+                "move_kyo_node moves it to match the new title and type."
+            )
+    return output
+
+
+@mcp.tool(
+    title="Move a node's file",
+    annotations=_annotations("Move a node's file", destructive=True, idempotent=True),
+)
+async def move_kyo_node(node_id: str, new_path: Optional[str] = None) -> str:
+    """Move a node's file within the bundle, and rewrite every link and path
+    field that pointed at the old path so it reaches the new one.
+
+    With no new_path, the file moves to the path its type and title suggest
+    (`<type>/<title>`), as after a retitle or retype. new_path is a concept
+    path from the bundle root, such as `decision/use-postgres` (a leading
+    `/` and a trailing `.md` are allowed). The node keeps its id."""
+
+    def _move() -> Dict[str, Any]:
+        try:
+            return store.move_concept(node_id, new_path)
+        except KeyError:
+            raise ToolError(f"Node {node_id} not found in catalogue.") from None
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+
+    result = await _blocking(_move)
+    if result["from"] == result["to"]:
+        return f"Node {node_id} is already at {result['to']}.md; nothing moved."
+    updated = result["updated"]
+    output = f"Moved {node_id}: {result['from']}.md -> {result['to']}.md"
+    if updated:
+        output += (
+            f"\nRewrote references in {len(updated)} file(s): {', '.join(updated)}"
+        )
+    if result["skipped"]:
+        output += (
+            "\nNot rewritten, because their files don't parse just now: "
+            f"{', '.join(result['skipped'])}. Their links still point at "
+            f"{result['from']}.md: fix those files, then point the links at "
+            f"{result['to']}.md."
+        )
+    return output
 
 
 @kyo_tool(title="Delete a node", destructive=True, idempotent=True, open_world=True)
@@ -514,6 +559,43 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
         arrow = f"-[{relation}]->" if forward else f"<-[{relation}]-"
         steps.append(f"  {arrow} {b} ({graph.nodes[b]['title']})")
     return "\n".join(steps)
+
+
+@kyo_tool(title="Explore a node's neighbourhood", read_only=True)
+async def get_neighborhood(
+    node_id: str,
+    depth: Annotated[
+        int, Field(ge=1, le=4, description="Links to follow out from the node")
+    ] = 2,
+    direction: Literal["in", "out", "both"] = "both",
+    limit: Annotated[int, Field(ge=1, le=500, description="Most nodes to list")] = 50,
+) -> str:
+    """List the nodes within `depth` links of a node, nearest first, with
+    the link each was reached by. Use it to explore the cluster around a
+    node without knowing what lies at the other end; find_path joins two
+    known nodes."""
+    concept = _require_node(node_id)
+    found = neighborhood(build_graph(), node_id, depth, direction)
+    if not found:
+        return f"Node {node_id} has no {direction} links."
+
+    lines = [
+        f"Neighbourhood of {node_id} ({concept.get('title') or ''}): "
+        f"{len(found)} node(s) within {depth} link(s)"
+        + (f", the nearest {limit} shown" if len(found) > limit else "")
+    ]
+    hop = 0
+    for entry in found[:limit]:
+        if entry["hop"] != hop:
+            hop = entry["hop"]
+            lines.append(f"Hop {hop}:")
+        arrow = (
+            f"-[{entry['relation']}]->"
+            if entry["direction"] == "out"
+            else f"<-[{entry['relation']}]-"
+        )
+        lines.append(f"  {entry['via']} {arrow} {entry['id']} ({entry['title']})")
+    return "\n".join(lines)
 
 
 @kyo_tool(title="Search the catalogue", read_only=True)
@@ -1222,6 +1304,143 @@ async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) ->
     return output
 
 
+# --- Resources and prompts ----------------------------------------------------
+# Resources let a client attach a node or a report to a conversation without a
+# tool call; prompts are ready-made tasks a person can pick from the client.
+# Both answer through the tools above, which refresh the index first.
+
+
+@mcp.resource(
+    "kyo://node/{node_id}",
+    name="node",
+    title="Kyo node",
+    description="A node's OKF concept file, followed by a summary of its links.",
+    mime_type="text/markdown",
+)
+async def node_resource(node_id: str) -> str:
+    return await get_kyo_node(node_id)
+
+
+@mcp.resource(
+    "kyo://lint",
+    name="lint",
+    title="Curation report",
+    description="What in the catalogue needs a person's attention (lint_catalogue).",
+    mime_type="text/plain",
+)
+async def lint_resource() -> str:
+    return await lint_catalogue()
+
+
+@mcp.resource(
+    "kyo://stats",
+    name="stats",
+    title="Catalogue overview",
+    description="Totals by type, status, trust tier and freshness, and the top tags.",
+    mime_type="text/plain",
+)
+async def stats_resource() -> str:
+    return await catalogue_stats()
+
+
+# What an agent can fix. Reviews are a person's to give: review_queue.
+CURATION_CHECKS = [
+    "broken_links",
+    "superseded_by_unresolved",
+    "stale",
+    "deprecated_without_replacement",
+    "orphans",
+    "no_description",
+]
+
+
+@mcp.prompt(
+    title="Curate the catalogue",
+    description="Work through what the curation report says needs attention.",
+)
+async def curate_catalogue() -> str:
+    report = await lint_catalogue(checks=CURATION_CHECKS, limit=10)
+    return (
+        "Help me curate my Kyo catalogue. Here is its curation report:\n\n"
+        f"{report}\n"
+        "Go through the findings, most urgent first (broken links, then stale "
+        "content, then the rest). For each node, read it with get_kyo_node and "
+        "check its claims against the live system or the source it cites. Then "
+        "fix it with update_kyo_node, retire it (status deprecated, with "
+        "superseded_by when something replaces it), or tell me why it should "
+        "stay as it is. Link an orphan to the concepts it relates to "
+        "(search_knowledge, then link_kyo_nodes). Ask me before deleting "
+        "anything. Reviews are mine to give: the review_queue prompt takes me "
+        "through the concepts waiting for one."
+    )
+
+
+@mcp.prompt(
+    title="Review queue",
+    description="Take me through concepts waiting for my review, a few at a time.",
+)
+async def review_queue(count: int = 5) -> str:
+    queue = await _blocking(_review_queue_rows)
+    if not queue:
+        return (
+            "Every current concept in my Kyo catalogue has a human review newer "
+            "than its last change. Tell me so; there is nothing to review."
+        )
+    shown = queue[: max(count, 1)]
+    lines = []
+    for entry in shown:
+        why = (
+            "reviewed before, but changed since"
+            if entry["reason"] == "changed"
+            else "never reviewed"
+        )
+        lines.append(
+            f"- {entry['id']} ({entry['type']}, {why}, {entry['inbound']} link(s) "
+            f"in): {entry['title']}. {one_line(entry['description'])}"
+        )
+    return (
+        f"Take me through reviewing concepts in my Kyo catalogue. {len(queue)} "
+        f"current concept(s) wait for a review; these {len(shown)} come first "
+        "(changed ones, then the kinds that steer agents, then the most "
+        "linked-to):\n\n" + "\n".join(lines) + "\n\n"
+        "One at a time: read it with get_kyo_node, check its claims against "
+        "the live system or the source it cites, and show me a short summary: "
+        "what it says, what you checked, and anything wrong or out of date. "
+        "If something is wrong, propose the fix and make it with "
+        "update_kyo_node once I agree. Then ask whether I've reviewed it. Only "
+        "when I say yes, call verify_kyo_node: it asks me to confirm and for "
+        "my name, and if it says this client can't ask, give me the "
+        "`kyo-cli verify_concept <id>` command to run instead. Never record a "
+        "review I haven't confirmed. If I skip one, move on."
+    )
+
+
+def _review_queue_rows() -> List[Dict[str, Any]]:
+    store.refresh()
+    return review_queue_rows()
+
+
+@mcp.prompt(
+    title="Project briefing",
+    description="Brief me on what the catalogue knows about a project.",
+)
+async def project_briefing(project: str) -> str:
+    found = await search_knowledge(tags=[project], current_only=True, limit=30)
+    how = f"tagged `{project}`"
+    if found.startswith("Found 0 "):
+        found = await search_knowledge(search_term=project, current_only=True, limit=30)
+        how = f"matching `{project}`"
+    return (
+        f"Brief me on the project `{project}` from my Kyo catalogue. These are "
+        f"the current nodes {how}:\n\n{found}\n"
+        "Read the ones that matter with get_kyo_node, and follow their links "
+        "(get_neighborhood) to related decisions. Then give me a short "
+        "briefing: what the project is, the decisions made and why, the "
+        "conventions to follow, known problems and lessons, and anything that "
+        "looks stale or contradictory. Cite node ids."
+    )
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -1257,7 +1476,12 @@ def forbid_unknown_arguments() -> None:
             continue
         valid = sorted(f.alias or name for name, f in base.model_fields.items())
 
-        def reject_unknown(cls, data, _valid=frozenset(valid), _tool=tool.name):
+        def reject_unknown(
+            cls: type,
+            data: Any,
+            _valid: frozenset = frozenset(valid),
+            _tool: str = tool.name,
+        ) -> Any:
             if isinstance(data, dict):
                 unknown = sorted(set(data) - _valid)
                 if unknown:
@@ -1273,8 +1497,10 @@ def forbid_unknown_arguments() -> None:
             {
                 "__module__": base.__module__,
                 "model_config": ConfigDict(**{**base.model_config, "extra": "forbid"}),
+                # pydantic's stubs don't allow the bound defaults that
+                # carry each tool's names; pydantic itself calls it fine.
                 "_reject_unknown": model_validator(mode="before")(
-                    classmethod(reject_unknown)
+                    classmethod(reject_unknown)  # pyright: ignore[reportArgumentType]
                 ),
             },
         )

@@ -15,8 +15,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import tests.hindsight_fixtures as hindsight
-from kyo_mcp.bridge import DEFAULT_REFLECT_TIMEOUT, BridgeLayer, reflect_timeout
-from kyo_mcp.okf_schema import OKFConcept
+from kyo_mcp.bridge import (
+    DEFAULT_REFLECT_TIMEOUT,
+    BridgeLayer,
+    hindsight_content,
+    reflect_timeout,
+)
+from kyo_mcp.okf_schema import GeneratedInfo, OKFConcept
 
 
 def _concept() -> OKFConcept:
@@ -935,6 +940,56 @@ class TestHindsightRetainCarriesProvenance:
             "concept_type": "concept",
         }
 
+    @pytest.mark.asyncio
+    async def test_retain_sends_context_and_written_time(self):
+        concept = _concept()
+        concept.generated = GeneratedInfo(by="test", at="2026-11-07T10:00:00Z")
+        bridge = BridgeLayer()
+        with patch(
+            "httpx.AsyncClient.request",
+            new_callable=AsyncMock,
+            return_value=_mock_response(200, hindsight.retain_response()),
+        ) as request:
+            await bridge.sync_concept_to_hindsight(concept)
+        item = request.call_args.kwargs["json"]["items"][0]
+        assert item["context"] == "concept note: Test Concept"
+        assert item["timestamp"] == "2026-11-07T10:00:00+00:00"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("written", ["last week", "2026-11", "2026-02-30"])
+    async def test_retain_leaves_out_a_timestamp_that_does_not_parse(self, written):
+        # Hindsight rejects the whole retain over a bad timestamp, so the
+        # node would fail on every sync.
+        concept = _concept()
+        concept.generated = GeneratedInfo(by="test", at=written)
+        bridge = BridgeLayer()
+        with patch(
+            "httpx.AsyncClient.request",
+            new_callable=AsyncMock,
+            return_value=_mock_response(200, hindsight.retain_response()),
+        ) as request:
+            assert await bridge.sync_concept_to_hindsight(concept)
+        assert "timestamp" not in request.call_args.kwargs["json"]["items"][0]
+
+    @pytest.mark.asyncio
+    async def test_retain_without_a_written_time_sends_no_timestamp(self):
+        bridge = BridgeLayer()
+        with patch(
+            "httpx.AsyncClient.request",
+            new_callable=AsyncMock,
+            return_value=_mock_response(200, hindsight.retain_response()),
+        ) as request:
+            await bridge.sync_concept_to_hindsight(_concept())
+        assert "timestamp" not in request.call_args.kwargs["json"]["items"][0]
+
+    def test_context_and_timestamp_leave_the_content_hash_alone(self):
+        # Adding them must not resync every existing node: the hash is of
+        # the content alone.
+        plain = _concept()
+        dated = _concept()
+        dated.generated = GeneratedInfo(by="test", at="2026-11-07T10:00:00Z")
+        assert hindsight_content(plain, None) == hindsight_content(dated, None)
+
 
 class TestMaterializeFromHindsight:
     """recall_from_hindsight alone only ever hands back text for one turn;
@@ -1008,6 +1063,32 @@ class TestMaterializeFromHindsight:
         assert created["title"] == "work info"
         assert created["description"] == "Alice works at Google"
         assert "source:hindsight-recall" in created["tags"]
+
+    @pytest.mark.asyncio
+    async def test_kyo_context_does_not_title_a_rematerialized_fact(self):
+        # Kyo's "<type> note: <title>" context is the same for every fact of
+        # a note; titling by it would make them indistinguishable.
+        from kyo_mcp.database import get_concept_by_id
+
+        bridge = BridgeLayer()
+        with patch(
+            "httpx.AsyncClient.request",
+            new_callable=AsyncMock,
+            return_value=self._recall_response(
+                [
+                    hindsight.recall_result(
+                        id="mem-pg",
+                        text="The team chose Postgres for its JSON support",
+                        okf_id="deleted-node",
+                        context="decision note: Use Postgres",
+                    )
+                ]
+            ),
+        ):
+            await bridge.materialize_from_hindsight("postgres")
+
+        created = get_concept_by_id("kyo-recall-mem-pg")
+        assert created["title"] == "The team chose Postgres for its JSON support"
 
     @pytest.mark.asyncio
     async def test_stale_okf_id_for_deleted_node_creates_new_node(self):

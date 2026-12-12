@@ -19,6 +19,7 @@ Kyo's Python package lives in `pkg/` and is managed with
 cd pkg
 uv sync
 uv run pytest
+uv run pyright
 ```
 
 Linting and formatting use [Trunk](https://docs.trunk.io/cli). From the
@@ -34,7 +35,7 @@ trunk fmt
 - One focused change, with a clear description of what it does and why.
 - Tests that fail without the change and pass with it, for a bug fix or a
   new behaviour.
-- `uv run pytest` and `trunk check` passing locally.
+- `uv run pytest`, `uv run pyright` and `trunk check` passing locally.
 - A line in `CHANGELOG.md` under **Unreleased** if users will notice the
   change.
 

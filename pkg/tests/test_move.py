@@ -1,0 +1,213 @@
+"""Moving a concept's file rewrites every reference to it (store.move_concept)."""
+
+import pytest
+from kyo_mcp import database as db
+from kyo_mcp import store
+from kyo_mcp.bundle_format import rewrite_body_links
+
+
+def save(node_id, title, body=None, concept_type="concept", **fields):
+    return store.save_concept(
+        {"id": node_id, "type": concept_type, "title": title, **fields},
+        body if body is not None else f"# {title}\n",
+        create=True,
+    )
+
+
+def path_of(node_id):
+    return db.get_concept_by_id(node_id)["bundle_path"]
+
+
+def text_of(node_id):
+    return store.concept_file(path_of(node_id)).read_text()
+
+
+def linked(source_id):
+    return {
+        (link["target_id"], link["relation_type"])
+        for link in db.get_links(source_id, direction="out")
+    }
+
+
+def test_retitled_concept_moves_and_inbound_references_follow():
+    save("kyo-t", "Old Title")
+    assert path_of("kyo-t") == "concept/old-title"
+    save(
+        "kyo-a",
+        "Absolute",
+        "See [it](/concept/old-title.md#why) and `[code](/concept/old-title.md)`.\n",
+    )
+    save("kyo-r", "Relative", "See [it](./old-title.md).\n")
+    save(
+        "kyo-d",
+        "Deprecated",
+        status="deprecated",
+        superseded_by="/concept/old-title.md",
+    )
+    store.add_link("kyo-a", "kyo-t", "depends_on")
+    store.update_concept("kyo-t", {"title": "New Title", "type": "decision"})
+    assert path_of("kyo-t") == "concept/old-title"  # a retitle alone doesn't move
+
+    result = store.move_concept("kyo-t")
+
+    assert result["from"] == "concept/old-title"
+    assert result["to"] == "decision/new-title"
+    assert sorted(result["updated"]) == ["kyo-a", "kyo-d", "kyo-r"]
+    assert path_of("kyo-t") == "decision/new-title"
+    assert not (store.bundle_dir() / "concept" / "old-title.md").exists()
+    assert "x-kyo-id: kyo-t" in text_of("kyo-t")
+
+    absolute = text_of("kyo-a")
+    assert "[it](/decision/new-title.md#why)" in absolute  # form and fragment kept
+    assert "`[code](/concept/old-title.md)`" in absolute  # code is left alone
+    assert "target: /decision/new-title.md" in absolute  # x-kyo-links
+    assert "[it](../decision/new-title.md)" in text_of("kyo-r")
+    assert "superseded_by: /decision/new-title.md" in text_of("kyo-d")
+
+    assert ("kyo-t", "depends_on") in linked("kyo-a")
+    assert ("kyo-t", "references") in linked("kyo-r")
+    assert ("kyo-t", "superseded_by") in linked("kyo-d")
+
+    # Nothing is left for a refresh to find out of step.
+    store.refresh()
+    assert path_of("kyo-t") == "decision/new-title"
+    assert ("kyo-t", "references") in linked("kyo-r")
+
+
+def test_moved_files_own_relative_links_follow_it():
+    save("kyo-n", "Neighbour")
+    save(
+        "kyo-m",
+        "Mover",
+        "Next to [n](./neighbour.md), and [web](https://example.com/a.md).\n",
+    )
+    store.add_link("kyo-m", "kyo-n", "relates_to")
+
+    store.move_concept("kyo-m", "archive/2026/mover")
+
+    moved = text_of("kyo-m")
+    assert "[n](../../concept/neighbour.md)" in moved
+    assert "[web](https://example.com/a.md)" in moved
+    assert linked("kyo-m") >= {("kyo-n", "references"), ("kyo-n", "relates_to")}
+
+
+def test_move_to_an_explicit_path_and_back():
+    save("kyo-x", "X")
+    save("kyo-y", "Y", "Uses [x](/concept/x.md).\n")
+    assert store.move_concept("kyo-x", "/notes/x.md")["to"] == "notes/x"
+    assert "[x](/notes/x.md)" in text_of("kyo-y")
+    store.move_concept("kyo-x", "concept/x")
+    assert "[x](/concept/x.md)" in text_of("kyo-y")
+    assert not (store.bundle_dir() / "notes").exists()  # the emptied folder went
+
+
+def test_move_refuses_a_taken_or_invalid_path():
+    save("kyo-p", "P")
+    save("kyo-q", "Q")
+    with pytest.raises(ValueError, match="already taken"):
+        store.move_concept("kyo-p", "concept/q")
+    with pytest.raises(ValueError, match="not a valid"):
+        store.move_concept("kyo-p", "../outside")
+    with pytest.raises(KeyError):
+        store.move_concept("kyo-nope")
+    assert path_of("kyo-p") == "concept/p"
+
+
+def test_move_to_where_it_already_is_changes_nothing():
+    save("kyo-s", "Stays")
+    before = text_of("kyo-s")
+    assert store.move_concept("kyo-s") == {
+        "from": "concept/stays",
+        "to": "concept/stays",
+        "updated": [],
+        "skipped": [],
+    }
+    assert text_of("kyo-s") == before
+
+
+def test_suggested_path_taken_by_another_gets_a_variant():
+    save("kyo-1", "Same", concept_type="lesson")
+    save("kyo-2", "Other")
+    store.update_concept("kyo-2", {"title": "Same", "type": "lesson"})
+    result = store.move_concept("kyo-2")
+    assert result["to"].startswith("lesson/same-")
+    assert path_of("kyo-1") == "lesson/same"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("[a](/old.md)", "[a](/new/place.md)"),
+        ("[a](old.md 'title')", "[a](./new/place.md 'title')"),
+        ("[a](./other.md)", "[a](./other.md)"),
+        ("```\n[a](/old.md)\n```", "```\n[a](/old.md)\n```"),
+        ("![img](/old.md)", "![img](/old.md)"),
+    ],
+)
+def test_rewrite_body_links(body, expected):
+    def remap(path):
+        return "new/place" if path == "old" else path
+
+    assert rewrite_body_links(body, "here", "here", remap) == expected
+
+
+def test_a_case_only_move_is_refused_or_skipped():
+    # On a case-insensitive file system the two names are one file: writing
+    # the new one and deleting the old would delete the concept.
+    save("kyo-c", "Mixed", bundle_path="Concept/Mixed")
+    assert path_of("kyo-c") == "Concept/Mixed"
+    assert store.move_concept("kyo-c")["to"] == "Concept/Mixed"  # suggested: same file
+    with pytest.raises(ValueError, match="only in letter case"):
+        store.move_concept("kyo-c", "concept/mixed")
+    assert store.concept_file("Concept/Mixed").exists()
+
+
+def test_unrelated_metadata_is_left_alone():
+    save("kyo-a", "A")
+    save("kyo-e", "E")
+    file = store.concept_file(path_of("kyo-e"))
+    file.write_text(
+        file.read_text().replace(
+            "status: stable\n", "status: stable\nexecutor:\n  name: ci\n"
+        )
+    )
+    store.refresh()
+    before = file.read_text()
+    assert store.move_concept("kyo-a", "notes/a")["updated"] == []
+    assert file.read_text() == before
+
+
+def test_a_referrer_that_does_not_parse_is_skipped_not_overwritten():
+    save("kyo-a", "A")
+    save("kyo-b", "B", "See [a](/concept/a.md).\n")
+    file = store.concept_file(path_of("kyo-b"))
+    broken = file.read_text().replace("title: B", "title: [unclosed")
+    file.write_text(broken)
+    result = store.move_concept("kyo-a", "notes/a")
+    assert result["skipped"] == ["kyo-b"] and result["updated"] == []
+    assert file.read_text() == broken  # the edit in progress survives
+
+
+def test_paths_with_spaces_stay_links():
+    save("kyo-s", "Spaced", bundle_path="notes/My Note")
+    save(
+        "kyo-r", "Referrer", "See [s](./My%20Note.md).\n", bundle_path="notes/referrer"
+    )
+    store.move_concept("kyo-r", "archive/referrer")
+    assert "[s](../notes/My%20Note.md)" in text_of("kyo-r")
+    assert ("kyo-s", "references") in linked("kyo-r")
+    with pytest.raises(ValueError, match="no spaces"):
+        store.move_concept("kyo-s", "notes/Another Note")
+
+
+def test_moved_files_attachments_follow_it():
+    save(
+        "kyo-m",
+        "Mover",
+        "[spec](./spec.pdf), ![d](../img/d.png), [web](https://x.test/a.pdf), [top](#top)\n",
+    )
+    store.move_concept("kyo-m", "archive/2026/mover")
+    moved = text_of("kyo-m")
+    assert "[spec](../../concept/spec.pdf)" in moved
+    assert "![d](../../img/d.png)" in moved
+    assert "[web](https://x.test/a.pdf)" in moved and "[top](#top)" in moved
