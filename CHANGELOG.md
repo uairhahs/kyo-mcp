@@ -40,6 +40,12 @@
 - On Windows, the store's lock now holds across processes too (an
   `msvcrt` byte lock), so the MCP server and the CLI can't write at once.
   It used to lock only within one process.
+- A concept file saved with Windows line endings (CRLF) is indexed with
+  LF, so search text and link handling no longer see stray `\r`s. The file
+  itself is left as it is.
+- On Windows, Claude Code memory import finds the project folder behind a
+  `C--Users-...` slug, so the project's name and tag come from the real
+  folder name rather than the slug's last segment.
 
 ### Development
 

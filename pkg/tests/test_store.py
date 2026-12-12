@@ -197,6 +197,25 @@ class TestDirectEdits:
         assert db.get_concept_by_id("kyo-a")["body_text"] == "brand new zebra\n"
         assert [r["id"] for r in db.query_catalog(search_term="zebra")] == ["kyo-a"]
 
+    def test_crlf_file_is_indexed_with_lf(self):
+        """A file saved on Windows indexes as the same text, and keeps its links."""
+        save("kyo-a", "Alpha", body="one\n")
+        save("kyo-b", "Beta")
+        path = file_of("kyo-a")
+        text = path.read_text(encoding="utf-8").replace(
+            "one\n", "one\n\n[Beta](./beta.md)\n"
+        )
+        before = path.stat().st_mtime_ns
+        path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        if path.stat().st_mtime_ns == before:
+            os.utime(path, ns=(before + 1_000_000, before + 1_000_000))
+        store.refresh()
+        body = db.get_concept_by_id("kyo-a")["body_text"]
+        assert "\r" not in body and body.startswith("one\n")
+        assert [
+            (link["source_id"], link["target_id"]) for link in db.get_all_links()
+        ] == [("kyo-a", "kyo-b")]
+
     def test_new_file_gets_a_path_derived_id(self, tmp_path):
         edit(
             store.bundle_dir() / "notes" / "hello.md",

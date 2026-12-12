@@ -2,6 +2,7 @@
 Code's memory folders, and the SessionStart hook."""
 
 import json
+import re
 
 import pytest
 from kyo_mcp import database as db
@@ -20,7 +21,8 @@ def memory_file(folder, name, description, body, kind="feedback"):
     if kind is None:
         meta = "metadata:\n  node_type: memory\n"
     (folder / f"{name}.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n{meta}---\n\n{body}\n"
+        f"---\nname: {name}\ndescription: {description}\n{meta}---\n\n{body}\n",
+        encoding="utf-8",
     )
 
 
@@ -39,7 +41,8 @@ def memory(tmp_path):
     )
     memory_file(folder, "untyped", "No type", "Plain.", None)
     (folder / "MEMORY.md").write_text(
-        "- [Commit on main](commit-on-main.md) — no side branches\n"
+        "- [Commit on main](commit-on-main.md) — no side branches\n",
+        encoding="utf-8",
     )
     return folder
 
@@ -52,7 +55,9 @@ def test_project_name_falls_back_to_the_last_segment():
 def test_project_name_decodes_an_existing_directory(tmp_path):
     project = tmp_path / "my-app.v2"
     project.mkdir()
-    slug = str(project).replace("/", "-").replace(".", "-").replace("_", "-")
+    # As Claude Code names it: C--Users-me-my-app-v2 on Windows, -tmp-...-my-app-v2
+    # elsewhere. resolve() expands Windows short names such as RUNNER~1.
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project.resolve()))
     assert project_name(slug) == "my-app.v2"
 
 
@@ -71,7 +76,11 @@ def test_import_creates_typed_tagged_linked_concepts(memory):
         (rows["Release notes"]["id"], "references")
     ]
     # The memory files are only read.
-    assert (memory / "commit-on-main.md").read_text().startswith("---\nname:")
+    assert (
+        (memory / "commit-on-main.md")
+        .read_text(encoding="utf-8")
+        .startswith("---\nname:")
+    )
 
 
 def test_import_again_skips_what_is_there(memory):
@@ -86,7 +95,7 @@ def test_identical_memories_from_two_machines_import_once(memory, tmp_path):
     twin = tmp_path / "claude" / "d--Projects-myproj" / "memory"
     twin.mkdir(parents=True)
     for file in memory.glob("*.md"):
-        (twin / file.name).write_text(file.read_text())
+        (twin / file.name).write_bytes(file.read_bytes())
     report = import_memory([memory, twin])
     assert len(report["created"]) == 3 and len(report["duplicates"]) == 3
 

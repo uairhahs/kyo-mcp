@@ -51,8 +51,14 @@ def _encode(name: str) -> str:
 def _decode_slug(slug: str) -> Optional[Path]:
     """The directory a project slug was made from, found by walking the
     file system (the encoding is lossy: "-" stands for "/", "." and "-"
-    alike). None if no directory on this machine matches."""
-    if not slug.startswith("-"):
+    alike). Windows slugs (`C--Users-me-proj` for C:\\Users\\me\\proj) are
+    walked from their drive. None if no directory on this machine matches."""
+    drive = re.match(r"([A-Za-z])--", slug)
+    if drive:
+        root, slug = Path(f"{drive.group(1)}:\\"), slug[2:]
+    elif slug.startswith("-"):
+        root = Path("/")
+    else:
         return None
 
     def walk(base: Path, rest: str, depth: int) -> Optional[Path]:
@@ -72,7 +78,7 @@ def _decode_slug(slug: str) -> Optional[Path]:
                     return found
         return None
 
-    return walk(Path("/"), slug, 0)
+    return walk(root, slug, 0)
 
 
 def project_name(slug: str) -> str:
@@ -81,7 +87,7 @@ def project_name(slug: str) -> str:
     segment (Windows slugs such as `d--Projects-MosaicShell`, from a
     memory folder shared across machines, land here)."""
     found = _decode_slug(slug)
-    if found is not None and found != Path("/"):
+    if found is not None and found.name:
         return found.name
     return [part for part in slug.split("-") if part][-1] if slug.strip("-") else slug
 

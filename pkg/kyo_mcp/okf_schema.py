@@ -459,9 +459,10 @@ def _join_surrogates(value: Any) -> Any:
 def parse_frontmatter(text: str) -> Tuple[Optional[Any], str]:
     """Split a document into (parsed frontmatter, body). Frontmatter is None
     when the document has no frontmatter block. Raises yaml.YAMLError when
-    the block isn't valid YAML."""
+    the block isn't valid YAML. The body's CRLF line endings (a file saved
+    on Windows) become LF, so the index and link handling see one form."""
     match = _FRONTMATTER.match(text)
     if not match:
         return None, text
     loaded = yaml.load(match.group("yaml"), Loader=_OKFLoader)
-    return _join_surrogates(loaded), match.group("body")
+    return _join_surrogates(loaded), match.group("body").replace("\r\n", "\n")

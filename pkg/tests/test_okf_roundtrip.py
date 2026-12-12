@@ -302,7 +302,7 @@ class TestConsumerRules:
         text = "\ufeff---\r\ntype: t\r\ntitle: CRLF\r\n---\r\nbody\r\n"
         concept, body = OKFConcept.from_markdown(text)
         assert concept.title == "CRLF"
-        assert body == "body\r\n"
+        assert body == "body\n"  # the body's line endings are normalised to LF
 
     def test_closing_fence_inside_body_is_body(self):
         concept, body = OKFConcept.from_markdown("---\ntype: t\n---\nA\n---\nB\n")
