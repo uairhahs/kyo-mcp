@@ -49,7 +49,8 @@ and `reference` types match Claude Code's memory types.
 
 `mcp__kyo__search_knowledge(search_term="", concept_type="all", limit=20,
 current_only=False, tags=None, status=None, verified_only=False,
-trust_tier=None, stale_only=False)` ranks by weighted relevance (title,
+trust_tier=None, stale_only=False)` (`query` also works in place of
+`search_term`) ranks by weighted relevance (title,
 description, tags, then body). A multi-word query that matches nothing
 exactly falls back to any word, so plain language works. Results show each
 concept's description and, when the query matched in the body, a highlighted

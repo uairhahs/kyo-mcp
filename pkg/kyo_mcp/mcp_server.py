@@ -61,7 +61,7 @@ from mcp.server.mcpserver import Context, Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.server import MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
@@ -527,6 +527,7 @@ async def search_knowledge(
     verified_only: bool = False,
     trust_tier: Optional[TrustTier] = None,
     stale_only: bool = False,
+    query: str = "",
 ) -> str:
     """Full-text search across node titles, descriptions, tags, and bodies,
     ranked by weighted BM25 relevance (title > description > tags > body).
@@ -534,6 +535,8 @@ async def search_knowledge(
     that matches nothing falls back to any word matching, so a
     natural-language query still surfaces the closest results. An empty
     search_term lists the most recently updated nodes matching the filters.
+    `query` is another name for `search_term`; `search_term` wins if both
+    are given.
 
     Filters:
     - `concept_type`: restrict to one type (default "all").
@@ -552,6 +555,7 @@ async def search_knowledge(
     Results show each node's description and, when the query matched in the
     body, a short highlighted match snippet. The answer starts with the total
     number of matches, before `limit`."""
+    search_term = search_term or query
     matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
         search_term=search_term,
@@ -982,10 +986,12 @@ async def sync_all_to_memory_systems(verify: bool = False) -> str:
         output += (
             "  Hindsight: not configured (HINDSIGHT_API_BASE_URL unset), skipped\n"
         )
+    elif stats.get("hindsight") == "unreachable":
+        output += f"  Hindsight: skipped. {stats['hindsight_error']}\n"
     else:
         output += f"  Queued or current in Hindsight: {stats['hindsight_success']}\n"
         output += f"  Hindsight extractions completed since last check: {stats['hindsight_completed']}\n"
-    if verify and stats.get("hindsight") != "not_configured":
+    if verify and stats.get("hindsight") not in ("not_configured", "unreachable"):
         output += (
             f"  Hindsight documents verified: {stats['hindsight_verified']}, "
             f"missing or another version (resubmitted): {stats['hindsight_stale']}, "
@@ -1237,6 +1243,46 @@ HINDSIGHT_TOOLS = (
     "trigger_consolidation",
 )
 MNEMOSYNE_TOOLS = ("sync_to_mnemosyne",)
+
+
+def forbid_unknown_arguments() -> None:
+    """Make every tool reject arguments it doesn't declare. The SDK's
+    argument models ignore extra keys, so a misnamed argument (`query` for
+    `search_term`, say) vanished and the tool ran on its default, giving a
+    plausible but wrong answer. Now the call fails and names the valid
+    arguments, and each tool's schema says `additionalProperties: false`."""
+    for tool in mcp._tool_manager.list_tools():
+        base = tool.fn_metadata.arg_model
+        if base.model_config.get("extra") == "forbid":
+            continue
+        valid = sorted(f.alias or name for name, f in base.model_fields.items())
+
+        def reject_unknown(cls, data, _valid=frozenset(valid), _tool=tool.name):
+            if isinstance(data, dict):
+                unknown = sorted(set(data) - _valid)
+                if unknown:
+                    raise ValueError(
+                        f"{_tool} has no argument(s) {', '.join(unknown)}; "
+                        f"its arguments are: {', '.join(sorted(_valid)) or 'none'}"
+                    )
+            return data
+
+        strict = type(
+            base.__name__,
+            (base,),
+            {
+                "__module__": base.__module__,
+                "model_config": ConfigDict(**{**base.model_config, "extra": "forbid"}),
+                "_reject_unknown": model_validator(mode="before")(
+                    classmethod(reject_unknown)
+                ),
+            },
+        )
+        tool.fn_metadata.arg_model = strict
+        tool.parameters = strict.model_json_schema(by_alias=True)
+
+
+forbid_unknown_arguments()
 
 
 def drop_unconfigured_tools() -> List[str]:
