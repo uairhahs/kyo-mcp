@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.bundle_format import (
+    KYO_CONFLICTS_KEY,
     allows_root_fallback,
     body_link_targets,
     declared_version,
@@ -35,6 +36,7 @@ from kyo_mcp.okf_schema import (
 # Check name -> what it means, in the order the report lists them.
 CHECKS = {
     "unreadable": "files that don't parse; their last indexed version is used",
+    "conflicts": "two devices changed the same thing; x-kyo-conflicts has both",
     "broken_links": "links and path fields to concepts that don't exist",
     "superseded_by_unresolved": "superseded_by names no concept in the bundle",
     "malformed_stale_after": "stale_after doesn't parse, so it is never fresh (§5.5)",
@@ -52,6 +54,7 @@ CHECKS = {
 
 # What an agent can fix without the user. Reviews are a person's to give.
 AGENT_FIXABLE = [
+    "conflicts",
     "broken_links",
     "superseded_by_unresolved",
     "stale",
@@ -65,7 +68,13 @@ AGENT_FIXABLE = [
 # mislead whoever reads it. The rest can wait for a curation pass, and would
 # make the note permanent in most catalogues: some concepts rightly have no
 # links, and some are retired with nothing to replace them.
-URGENT = ["broken_links", "superseded_by_unresolved", "stale", "duplicates"]
+URGENT = [
+    "conflicts",
+    "broken_links",
+    "superseded_by_unresolved",
+    "stale",
+    "duplicates",
+]
 
 
 def lint_catalogue(
@@ -109,6 +118,11 @@ def lint_catalogue(
     for row in sorted(rows, key=lambda r: r.get("bundle_path") or r["id"]):
         path = row.get("bundle_path") or ""
         _check_links(row, path, by_path, fallback, add)
+        pending = (row.get("metadata") or {}).get(KYO_CONFLICTS_KEY)
+        if not blank(pending):
+            entries = pending if isinstance(pending, list) else [pending]
+            fields = [str(e.get("field")) for e in entries if isinstance(e, dict)]
+            add("conflicts", row, ", ".join(dict.fromkeys(fields)))
         state = freshness(row.get("stale_after"), now)
         if state == "malformed":
             add("malformed_stale_after", row, str(row.get("stale_after")))

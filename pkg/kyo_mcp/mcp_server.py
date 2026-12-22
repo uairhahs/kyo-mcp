@@ -23,7 +23,7 @@ import logging
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
-from kyo_mcp import store
+from kyo_mcp import store, sync
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import (
@@ -338,6 +338,7 @@ async def update_kyo_node(
     superseded_by: Optional[str] = None,
     sources: Optional[List[Dict[str, Any]]] = None,
     ontology: Optional[Dict[str, Any]] = None,
+    conflicts_settled: bool = False,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
@@ -351,6 +352,11 @@ async def update_kyo_node(
     the trust tier (OKF §5.3). Changing only tags, status, resource,
     stale_after, superseded_by, sources or ontology keeps both. Verification
     history is kept.
+
+    A node whose file has `x-kyo-conflicts` was changed on two devices at
+    once: each entry holds the text that was kept and the other version. Put
+    whatever is right from both in the node, then pass conflicts_settled=True
+    (alone if what was kept is right) to remove the entries.
 
     The node's file keeps its path when its title or type changes; use
     move_kyo_node to move it.
@@ -387,7 +393,7 @@ async def update_kyo_node(
                 local_changes["superseded_by"] = (
                     _replacement_path(node_id, superseded_by) if superseded_by else None
                 )
-            if not local_changes and body is None:
+            if not local_changes and body is None and not conflicts_settled:
                 raise ToolError("Nothing to update: pass at least one field.")
             if body is not None or {"title", "description", "type"} & set(
                 local_changes
@@ -397,6 +403,10 @@ async def update_kyo_node(
             current = get_concept_by_id(node_id)
             if current is None:
                 raise ToolError(f"Node {node_id} not found in catalogue.")
+            if conflicts_settled:
+                settled = store.settle_conflicts(node_id, local_changes, body)
+                assert settled is not None  # it was there a moment ago, locked
+                return settled
             merged = {**current, **local_changes, "id": node_id}
             return store.save_concept(merged, body, _refresh=False)
 
@@ -1290,13 +1300,14 @@ async def validate_okf_bundle(bundle_dir: str) -> str:
 
 @kyo_tool(title="Curation report", read_only=True)
 async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) -> str:
-    """What in the catalogue needs a person's attention: broken links,
+    """What in the catalogue needs a person's attention: conflicts left by
+    a sync, broken links,
     stale or unreviewed content, reviews older than the last change,
     deprecated nodes with no replacement, duplicates, orphans (no links in
     or out), and nodes without a description or sources. Advice, not
     conformance: see validate_okf_bundle for that.
 
-    `checks` picks some of: unreadable, broken_links,
+    `checks` picks some of: unreadable, conflicts, broken_links,
     superseded_by_unresolved, malformed_stale_after, stale,
     review_outdated, deprecated_without_replacement, unknown_status,
     duplicates, orphans, no_description, no_sources, unverified,
@@ -1371,12 +1382,14 @@ async def curate_catalogue() -> str:
     return (
         "Help me curate my Kyo catalogue. Here is its curation report:\n\n"
         f"{report}\n"
-        "Go through the findings, most urgent first (broken links, then stale "
-        "content, then the rest). For each node, read it with get_kyo_node and "
+        "Go through the findings, most urgent first (conflicts, broken links, "
+        "then stale content, then the rest). For each node, read it with get_kyo_node and "
         "check its claims against the live system or the source it cites. Then "
         "fix it with update_kyo_node, retire it (status deprecated, with "
         "superseded_by when something replaces it), or tell me why it should "
-        "stay as it is. For duplicates, keep the fuller one, carry over what "
+        "stay as it is. For conflicts, x-kyo-conflicts in the node holds both "
+        "versions: find out which is right, and update the node with "
+        "conflicts_settled=True. For duplicates, keep the fuller one, carry over what "
         "only the other says, and retire the other in its favour. Link an "
         "orphan to the concepts it relates to "
         "(search_knowledge, then link_kyo_nodes). Ask me before deleting "
@@ -1588,10 +1601,17 @@ def main(argv: Optional[List[str]] = None):
     if dropped:
         log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
-    if args.transport == "stdio":
-        mcp.run(transport="stdio")
-    else:
-        mcp.run(transport=args.transport, host=args.host, port=args.port)
+    worker = sync.Worker() if sync.automatic() else None
+    if worker:
+        worker.start()  # it does nothing until sync is set up
+    try:
+        if args.transport == "stdio":
+            mcp.run(transport="stdio")
+        else:
+            mcp.run(transport=args.transport, host=args.host, port=args.port)
+    finally:
+        if worker:
+            worker.stop()
 
 
 if __name__ == "__main__":

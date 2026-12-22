@@ -26,6 +26,8 @@ import yaml
 OKF_VERSION = "0.3"
 RESERVED_FILENAMES = frozenset({"index.md", "log.md"})  # §3.1
 KYO_LINKS_KEY = "x-kyo-links"
+# What a sync merge couldn't settle: [{field, kept, other, written}] (merge.py).
+KYO_CONFLICTS_KEY = "x-kyo-conflicts"
 LEGACY_LINKS_KEY = "kyo_links"  # Kyo 0.2's name; still read
 DEFAULT_RELATION = "references"
 
@@ -128,10 +130,17 @@ def declared_version(root: Path) -> Optional[str]:
     """The `okf_version` the bundle-root index.md declares (§8.1), if any."""
     index = root / "index.md"
     try:
-        text = index.read_text(encoding="utf-8").lstrip("\ufeff")
+        text = index.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    match = re.match(r"---[ \t]*\r?\n(.*?)^---[ \t]*$", text, re.DOTALL | re.MULTILINE)
+    return declared_version_in(text)
+
+
+def declared_version_in(text: str) -> Optional[str]:
+    """The `okf_version` in the text of a bundle-root index.md, if any."""
+    match = re.match(
+        r"\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*$", text, re.DOTALL | re.MULTILINE
+    )
     if not match:
         return None
     try:

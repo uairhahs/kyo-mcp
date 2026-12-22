@@ -121,9 +121,15 @@ work as reviewed.
   wrong or out of date, check the facts, then correct or retire it in the
   same session. No lint check can find a wrong fact; only a reader can.
 - `mcp__kyo__lint_catalogue()` reports what needs attention: broken links,
-  stale or unreviewed concepts, outdated reviews, duplicates, orphans,
+  sync conflicts, stale or unreviewed concepts, outdated reviews, duplicates, orphans,
   concepts without a description or sources. Run it when the user asks to tidy the
   catalogue, and fix what you can.
+- A concept with `x-kyo-conflicts` was changed on two devices at once, and
+  each entry holds both versions. Check which is right, put it in the
+  concept with `mcp__kyo__update_kyo_node`, and pass `conflicts_settled=True`.
+- If a session says Kyo sync is waiting for the user, tell them why. Never
+  pass `--allow-mass-removal` or `--allow-secrets` to `kyo-cli sync` unless
+  they say so.
 - `mcp__kyo__delete_kyo_node` also deletes what was synced to Hindsight and
   Mnemosyne unless `local_only=True`. Deprecate rather than delete unless
   the user asks.

@@ -34,8 +34,9 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 if sys.platform == "win32":  # pragma: no cover - exercised by the Windows CI job
     import msvcrt
@@ -52,6 +53,14 @@ if sys.platform == "win32":  # pragma: no cover - exercised by the Windows CI jo
                 if e.errno != errno.EDEADLOCK:
                     raise
 
+    def _try_acquire(fd: int) -> bool:
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
     def _release(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
@@ -62,6 +71,13 @@ else:
     def _acquire(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
 
+    def _try_acquire(fd: int) -> bool:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
     def _release(fd: int) -> None:
         pass  # closing the descriptor releases the flock
 
@@ -70,6 +86,7 @@ from kyo_mcp import database as db
 from kyo_mcp import history
 from kyo_mcp.bundle_format import (
     DEFAULT_RELATION,
+    KYO_CONFLICTS_KEY,
     KYO_LINKS_KEY,
     LEGACY_LINKS_KEY,
     PATH_FIELD_RELATIONS,
@@ -103,6 +120,8 @@ _lock = threading.RLock()
 _held: Dict[Path, Tuple[int, int]] = {}
 # Lock file -> what the writes under that lock are for (begin_action).
 _actions: Dict[Path, str] = {}
+# Called after each commit, under the lock, so they must be quick (sync.py).
+on_commit: List[Callable[[], None]] = []
 
 
 def bundle_dir(db_path: Optional[Path] = None) -> Path:
@@ -156,9 +175,7 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
         try:
             yield
             if depth == 0 and file in _actions:
-                history.commit(
-                    history_repository(db_path), bundle_dir(db_path), _actions[file]
-                )
+                _commit(_actions[file], db_path)
         finally:
             if depth == 0:
                 _actions.pop(file, None)
@@ -171,10 +188,35 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
                 _held[file] = (fd, depth)
 
 
+@contextlib.contextmanager
+def only_one(file: Path, wait: float = 0) -> Iterator[bool]:
+    """Hold a lock file apart from the store's, for work that is long but
+    mustn't block writes. Yields False if another process still has it
+    after `wait` seconds."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(file, os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + wait
+    got = False
+    try:
+        while not (got := _try_acquire(fd)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        yield got
+    finally:
+        if got:
+            _release(fd)
+        os.close(fd)
+
+
 def history_repository(db_path: Optional[Path] = None) -> Path:
     """Where the bundle's git history is kept, if it has one (history.py)."""
     path = Path(db_path) if db_path is not None else db.default_db_path()
     return path.expanduser().resolve().parent / history.REPOSITORY
+
+
+def _commit(message: str, db_path: Optional[Path]) -> None:
+    if history.commit(history_repository(db_path), bundle_dir(db_path), message):
+        for listener in on_commit:
+            listener()
 
 
 def begin_action(message: str, db_path: Optional[Path] = None) -> None:
@@ -195,9 +237,7 @@ def begin_action(message: str, db_path: Optional[Path] = None) -> None:
 
 
 def _record_outside_edits(db_path: Optional[Path]) -> None:
-    history.commit(
-        history_repository(db_path), bundle_dir(db_path), history.OUTSIDE_EDITS
-    )
+    _commit(history.OUTSIDE_EDITS, db_path)
 
 
 # --- Files -------------------------------------------------------------------
@@ -228,7 +268,7 @@ def write_file(file: Path, content: "str | bytes") -> None:
         raise
 
 
-def _normalized_links(entries: Any) -> List[Dict[str, str]]:
+def normalized_links(entries: Any) -> List[Dict[str, str]]:
     """`x-kyo-links` entries as {rel, target}, dropping malformed ones."""
     out: List[Dict[str, str]] = []
     for entry in entries if isinstance(entries, list) else []:
@@ -255,7 +295,7 @@ def render_concept(
     frontmatter = concept.to_frontmatter()
     frontmatter.pop(KYO_LINKS_KEY, None)
     frontmatter.pop(LEGACY_LINKS_KEY, None)
-    links = _normalized_links(kyo_links)
+    links = normalized_links(kyo_links)
     if links:
         frontmatter[KYO_LINKS_KEY] = links
     body = strip_links_block(body) or concept.default_body()
@@ -346,7 +386,7 @@ def _write_unfiled(
         concept = OKFConcept.model_validate({**full_row, "bundle_path": path})
         body = full_row.get("body_text") or ""
         inline = {resolve_link(h, path) for h in body_link_targets(body)}
-        links: List[Dict[str, str]] = _normalized_links(full_row.get("file_links"))
+        links: List[Dict[str, str]] = normalized_links(full_row.get("file_links"))
         for link in db.get_links(row["id"], direction="out", db_path=db_path):
             target = all_paths.get(link["target_id"])
             if target is None:
@@ -457,7 +497,7 @@ def _rebuild_links(
         ]
         targets += [
             (link["target"], link["rel"])
-            for link in _normalized_links(row.get("file_links"))
+            for link in normalized_links(row.get("file_links"))
         ]
         for field, value in _path_fields(row):
             target = resolve_path_field(value, path, ids.__contains__, fallback)
@@ -788,7 +828,7 @@ def refresh(
                     db_path=db_path,
                     merge_history=False,
                     file_stamp=_stamp(file, data),
-                    file_links=_normalized_links(links),
+                    file_links=normalized_links(links),
                 )
             except Exception as e:  # noqa: BLE001 - one file mustn't stop the rest
                 report["errors"].append(
@@ -846,7 +886,7 @@ def _index_written_file(
         db_path=db_path,
         merge_history=False,
         file_stamp=_stamp(file, data),
-        file_links=_normalized_links(links),
+        file_links=normalized_links(links),
     )
 
 
@@ -929,7 +969,7 @@ def save_concept(
         text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
         if old_path and old_path != path:
-            _remove_file(concept_file(old_path, db_path), root)
+            remove_file(concept_file(old_path, db_path), root)
         _index_written_file(file, path, node_id, db_path)
         scoped = {node_id} if old_path == path else None
         _rebuild_links(db_path, changed_ids=scoped)
@@ -940,7 +980,7 @@ def save_concept(
         return saved
 
 
-def _remove_file(file: Path, root: Path) -> None:
+def remove_file(file: Path, root: Path) -> None:
     """Delete a concept file, and the folders it leaves empty below the
     bundle's root."""
     file.unlink(missing_ok=True)
@@ -953,7 +993,7 @@ def _remove_file(file: Path, root: Path) -> None:
         folder = folder.parent
 
 
-def _moved_path_fields(
+def moved_path_fields(
     row: Dict[str, Any],
     from_old: str,
     from_new: str,
@@ -1081,7 +1121,7 @@ def move_concept(
             src_new = remap(src_old)
             body = r.get("body_text") or ""
             new_body = rewrite_body_links(body, src_old, src_new, remap)
-            links = _normalized_links(r.get("file_links"))
+            links = normalized_links(r.get("file_links"))
             new_links = [
                 {
                     **link,
@@ -1089,7 +1129,7 @@ def move_concept(
                 }
                 for link in links
             ]
-            fields = _moved_path_fields(
+            fields = moved_path_fields(
                 r,
                 src_old,
                 src_new,
@@ -1168,6 +1208,27 @@ def update_concept(
         return save_concept(merged, body, db_path=db_path, _refresh=False)
 
 
+def settle_conflicts(
+    concept_id: str,
+    changes: Optional[Dict[str, Any]] = None,
+    body: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """update_concept, also removing what a sync merge left to settle."""
+    with locked(db_path):
+        refresh(db_path)
+        current = db.get_concept_by_id(concept_id, db_path=db_path)
+        if current is None:
+            return None
+        metadata = dict(current.get("metadata") or {})
+        metadata.pop(KYO_CONFLICTS_KEY, None)
+        merged = {**current, **(changes or {}), "metadata": metadata, "id": concept_id}
+        begin_action(
+            f"Settle conflicts in {current.get('title')} ({concept_id})", db_path
+        )
+        return save_concept(merged, body, db_path=db_path, _refresh=False)
+
+
 def verify_concept(
     concept_id: str, event: Dict[str, Any], db_path: Optional[Path] = None
 ) -> bool:
@@ -1204,7 +1265,7 @@ def delete_concept(
         path = row.get("bundle_path")
         begin_action(f"Delete {row.get('title')} ({concept_id})", db_path)
         for source in db.query_catalog(db_path=db_path, include_body=False):
-            links = _normalized_links(source.get("file_links"))
+            links = normalized_links(source.get("file_links"))
             if source["id"] == concept_id or not source.get("bundle_path"):
                 continue
             kept = [
@@ -1238,7 +1299,7 @@ def add_link(
         missing = [i for i, c in ((source_id, source), (target_id, target)) if not c]
         if missing or source is None or target is None:
             raise KeyError(f"Concept(s) not found: {', '.join(missing)}")
-        links = _normalized_links(source.get("file_links"))
+        links = normalized_links(source.get("file_links"))
         entry = {"rel": relation, "target": f"/{target['bundle_path']}.md"}
         if entry not in links:
             begin_action(f"Link {source_id} to {target_id} ({relation})", db_path)
@@ -1263,7 +1324,7 @@ def remove_link(
         if not source or not target:
             return 0, False
         src, tgt = source["bundle_path"], target["bundle_path"]
-        links = _normalized_links(source.get("file_links"))
+        links = normalized_links(source.get("file_links"))
         kept = [
             link
             for link in links

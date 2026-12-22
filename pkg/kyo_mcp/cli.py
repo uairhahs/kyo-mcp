@@ -42,6 +42,8 @@ Commands:
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
     move_bundle <new_dir>
     history init | log [--limit N]
+    sync setup <url> --device LABEL | join <url> --device LABEL
+    sync now [--allow-mass-removal] [--allow-secrets] | status | stop
     import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
                        [--no-maintenance]
@@ -245,11 +247,12 @@ def cmd_update_concept(args: argparse.Namespace) -> Any:
         changes["sources"] = []
     elif args.source is not None:
         changes["sources"] = _parse_sources(args.source)
-    if not changes and args.content is None:
+    if not changes and args.content is None and not args.conflicts_settled:
         raise CommandError("Nothing to update: pass at least one field")
     if args.content is not None or {"title", "description", "type"} & set(changes):
         changes["generated"] = {"by": GENERATOR, "at": now_iso()}
-    updated = store.update_concept(args.concept_id, changes, body=args.content)
+    save = store.settle_conflicts if args.conflicts_settled else store.update_concept
+    updated = save(args.concept_id, changes, body=args.content)
     if updated is None:
         raise CommandError(f"Concept {args.concept_id} not found")
     return {
@@ -643,6 +646,24 @@ def cmd_history(args: argparse.Namespace) -> Any:
         return history.log(repo, bundle, limit=args.limit)
 
 
+def cmd_sync(args: argparse.Namespace) -> Any:
+    """Sync the catalogue between devices through a git remote."""
+    from kyo_mcp import sync
+
+    if args.action in ("setup", "join"):
+        if not args.url or not args.device:
+            raise CommandError(f"sync {args.action} needs a URL and --device LABEL")
+        connect = sync.setup if args.action == "setup" else sync.join
+        return connect(args.url, args.device)
+    if args.action == "now":
+        return sync.sync_now(
+            interactive=not args.background,
+            allow_mass_removal=args.allow_mass_removal,
+            allow_secrets=args.allow_secrets,
+        )
+    return sync.stop() if args.action == "stop" else sync.status()
+
+
 def cmd_move_bundle(args: argparse.Namespace) -> Any:
     """Move the catalogue's bundle to a new folder, or adopt one already
     moved there, keeping the index and its sync state."""
@@ -809,6 +830,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace sources (resource or JSON object, repeatable)",
     )
     p.add_argument("--clear-sources", action="store_true", help="Remove all sources")
+    p.add_argument(
+        "--conflicts-settled",
+        action="store_true",
+        help="Remove the x-kyo-conflicts a sync merge left",
+    )
     p.set_defaults(func=cmd_update_concept)
 
     p = subparsers.add_parser("create_link")
@@ -1000,6 +1026,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_history)
 
     p = subparsers.add_parser(
+        "sync",
+        help="Sync the catalogue between devices through your own git remote",
+    )
+    p.add_argument(
+        "action",
+        choices=["setup", "join", "now", "status", "stop"],
+        help="setup: put this catalogue in an empty private remote; join: sync "
+        "with one already there; now: sync at once; stop: disconnect this device",
+    )
+    p.add_argument("url", nargs="?", help="The remote (setup and join)")
+    p.add_argument(
+        "--device",
+        default=None,
+        help="A label for this device, shown in every commit (setup and join)",
+    )
+    p.add_argument(
+        "--allow-mass-removal",
+        action="store_true",
+        help="Sync even if most concepts disappear, having deleted them on purpose",
+    )
+    p.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Push even if a note seems to hold a key or token",
+    )
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_sync)
+
+    p = subparsers.add_parser(
         "move_bundle",
         help="Move the bundle to a new folder, or adopt one you already moved",
     )
@@ -1056,15 +1111,36 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def run(argv: list[str] | None = None) -> int:
+    """Run a command, then sync in the background if there is reason to."""
     args = build_parser().parse_args(argv)
-    if args.func is run_hook:
-        return run_hook(args)
+    if args.func is cmd_sync:
+        return await _run_command(args)
+    from kyo_mcp import sync
+
+    commits: list[None] = []
+
+    def committed() -> None:
+        commits.append(None)
+
+    store.on_commit.append(committed)
+    try:
+        return run_hook(args) if args.func is run_hook else await _run_command(args)
+    finally:
+        store.on_commit.remove(committed)
+        try:
+            sync.after_command(wrote=bool(commits))
+        except OSError as e:
+            print(f"kyo sync: {e}", file=sys.stderr)
+
+
+async def _run_command(args: argparse.Namespace) -> int:
     try:
         # The bundle is the source of truth: see edits made to it directly.
         # Not for `refresh`, which refreshes and reports itself (a refresh
         # first would leave it reporting a second, no-op pass), nor for
         # `validate_bundle` and `upgrade_bundle`, which read a directory
         # (upgrading the catalogue's own refreshes once it has written),
+        # nor for `sync`, which does it itself under its own checks,
         # nor for `move_bundle`, which is how a moved bundle, that refresh
         # refuses, is put right.
         if args.func not in (
@@ -1072,6 +1148,7 @@ async def run(argv: list[str] | None = None) -> int:
             cmd_validate_bundle,
             cmd_upgrade_bundle,
             cmd_move_bundle,
+            cmd_sync,
         ):
             store.refresh()
         result = args.func(args)

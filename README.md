@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.8" src="https://img.shields.io/badge/version-0.3.8-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.9" src="https://img.shields.io/badge/version-0.3.9-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -198,7 +198,38 @@ kyogit show <commit>
 kyogit revert <commit>   # undo one action
 ```
 
-It is local to the device. To back it up, add a **private** remote and push.
+It is local to the device until you turn on sync.
+
+## Sync between devices
+
+Kyo syncs through a git remote you own: a private repository on GitHub or
+GitLab, your own Forgejo, or a bare repository over SSH. There is no Kyo
+server or account, and git's own credentials are used. Make an **empty,
+private** repository, then:
+
+```bash
+kyo-cli sync setup git@example.com:me/kyo.git --device laptop   # the first device
+kyo-cli sync join git@example.com:me/kyo.git --device desktop   # each other device
+kyo-cli sync status
+```
+
+The label is stored in every commit, so the remote's host sees it. After
+that it is automatic: shortly after each write, and every five minutes while
+an agent has Kyo open, or when you use `kyo-cli`. Offline, writes work as
+usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
+
+- **Two devices changed one concept:** edits to different fields and
+  passages are combined. If both changed the same one, the newer stays, the
+  other is kept in the concept's `x-kyo-conflicts`, and `lint_catalogue`
+  lists it until someone settles it.
+- **It stops and asks** before spreading the loss of most of the catalogue,
+  and before pushing what looks like a key or token. It refuses a remote
+  that anyone can read, and never force-pushes.
+- **The host can read your notes.** They aren't encrypted. Anyone who can
+  write to the remote can change what your agents read, so give access to
+  no one else.
+- **Use one sync tool.** If a tool such as Syncthing or Dropbox also syncs
+  the bundle's folder between the same devices, take the folder out of it.
 
 ## A concept
 
@@ -217,7 +248,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.8
+  by: kyo-mcp/0.3.9
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -296,11 +327,11 @@ not as successful results containing error text.
 
 **Trust and curation**
 
-| Tool                    | What it does                                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                      |
-| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                    |
-| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
+| Tool                    | What it does                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                                      |
+| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                                    |
+| `lint_catalogue`        | What needs attention: sync conflicts, broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
 
 **Bundles**
 
@@ -379,6 +410,8 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 history init | log [--limit N]
+sync setup <url> --device LABEL | join <url> --device LABEL
+sync now [--allow-mass-removal] [--allow-secrets] | status | stop
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]
