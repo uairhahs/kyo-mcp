@@ -128,9 +128,12 @@ def test_ignores_the_users_git_setup(repo, tmp_path, monkeypatch):
     hooks.mkdir()
     (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
     (hooks / "pre-commit").chmod(0o755)
+    ignore = tmp_path / "ignore"
+    ignore.write_text("*.md\n")
     config = tmp_path / "gitconfig"
     config.write_text(
-        f"[core]\n\thooksPath = {hooks.as_posix()}\n[commit]\n\tgpgSign = true\n"
+        f"[core]\n\thooksPath = {hooks.as_posix()}\n"
+        f"\texcludesFile = {ignore.as_posix()}\n[commit]\n\tgpgSign = true\n"
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))

@@ -31,8 +31,6 @@ _CONFIG = {
     "user.name": "Kyo",
     "user.email": "kyo@localhost",
     "commit.gpgSign": "false",
-    "core.hooksPath": os.devnull,
-    "core.excludesFile": os.devnull,
     "core.autocrlf": "false",
     "core.quotePath": "false",
 }
@@ -46,7 +44,14 @@ def _git(repo: Path, bundle: Path, *args: str) -> "subprocess.CompletedProcess[s
     # GIT_DIR, GIT_INDEX_FILE and the like are set when Kyo runs under a git
     # hook, and would point these commands at another repository.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    config = [part for k, v in _CONFIG.items() for part in ("-c", f"{k}={v}")]
+    # Paths that don't exist switch these two off. Not os.devnull: git on
+    # Windows can't read `nul` as an ignore file.
+    settings = {
+        **_CONFIG,
+        "core.hooksPath": str(repo / "no-hooks"),
+        "core.excludesFile": str(repo / "no-excludes"),
+    }
+    config = [part for k, v in settings.items() for part in ("-c", f"{k}={v}")]
     return subprocess.run(
         ["git", *config, f"--git-dir={repo}", f"--work-tree={bundle}", *args],
         cwd=bundle,
