@@ -34,8 +34,9 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 if sys.platform == "win32":  # pragma: no cover - exercised by the Windows CI job
     import msvcrt
@@ -52,6 +53,14 @@ if sys.platform == "win32":  # pragma: no cover - exercised by the Windows CI jo
                 if e.errno != errno.EDEADLOCK:
                     raise
 
+    def _try_acquire(fd: int) -> bool:
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
     def _release(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
@@ -61,6 +70,13 @@ else:
 
     def _acquire(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _try_acquire(fd: int) -> bool:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
 
     def _release(fd: int) -> None:
         pass  # closing the descriptor releases the flock
@@ -104,6 +120,8 @@ _lock = threading.RLock()
 _held: Dict[Path, Tuple[int, int]] = {}
 # Lock file -> what the writes under that lock are for (begin_action).
 _actions: Dict[Path, str] = {}
+# Called after each commit, under the lock, so they must be quick (sync.py).
+on_commit: List[Callable[[], None]] = []
 
 
 def bundle_dir(db_path: Optional[Path] = None) -> Path:
@@ -157,9 +175,7 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
         try:
             yield
             if depth == 0 and file in _actions:
-                history.commit(
-                    history_repository(db_path), bundle_dir(db_path), _actions[file]
-                )
+                _commit(_actions[file], db_path)
         finally:
             if depth == 0:
                 _actions.pop(file, None)
@@ -172,10 +188,35 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
                 _held[file] = (fd, depth)
 
 
+@contextlib.contextmanager
+def only_one(file: Path, wait: float = 0) -> Iterator[bool]:
+    """Hold a lock file apart from the store's, for work that is long but
+    mustn't block writes. Yields False if another process still has it
+    after `wait` seconds."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(file, os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + wait
+    got = False
+    try:
+        while not (got := _try_acquire(fd)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        yield got
+    finally:
+        if got:
+            _release(fd)
+        os.close(fd)
+
+
 def history_repository(db_path: Optional[Path] = None) -> Path:
     """Where the bundle's git history is kept, if it has one (history.py)."""
     path = Path(db_path) if db_path is not None else db.default_db_path()
     return path.expanduser().resolve().parent / history.REPOSITORY
+
+
+def _commit(message: str, db_path: Optional[Path]) -> None:
+    if history.commit(history_repository(db_path), bundle_dir(db_path), message):
+        for listener in on_commit:
+            listener()
 
 
 def begin_action(message: str, db_path: Optional[Path] = None) -> None:
@@ -196,9 +237,7 @@ def begin_action(message: str, db_path: Optional[Path] = None) -> None:
 
 
 def _record_outside_edits(db_path: Optional[Path]) -> None:
-    history.commit(
-        history_repository(db_path), bundle_dir(db_path), history.OUTSIDE_EDITS
-    )
+    _commit(history.OUTSIDE_EDITS, db_path)
 
 
 # --- Files -------------------------------------------------------------------
@@ -930,7 +969,7 @@ def save_concept(
         text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
         if old_path and old_path != path:
-            _remove_file(concept_file(old_path, db_path), root)
+            remove_file(concept_file(old_path, db_path), root)
         _index_written_file(file, path, node_id, db_path)
         scoped = {node_id} if old_path == path else None
         _rebuild_links(db_path, changed_ids=scoped)
@@ -941,7 +980,7 @@ def save_concept(
         return saved
 
 
-def _remove_file(file: Path, root: Path) -> None:
+def remove_file(file: Path, root: Path) -> None:
     """Delete a concept file, and the folders it leaves empty below the
     bundle's root."""
     file.unlink(missing_ok=True)

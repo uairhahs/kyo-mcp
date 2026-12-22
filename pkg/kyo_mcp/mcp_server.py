@@ -23,7 +23,7 @@ import logging
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
-from kyo_mcp import store
+from kyo_mcp import store, sync
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import (
@@ -1601,10 +1601,17 @@ def main(argv: Optional[List[str]] = None):
     if dropped:
         log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
-    if args.transport == "stdio":
-        mcp.run(transport="stdio")
-    else:
-        mcp.run(transport=args.transport, host=args.host, port=args.port)
+    worker = sync.Worker() if sync.automatic() else None
+    if worker:
+        worker.start()  # it does nothing until sync is set up
+    try:
+        if args.transport == "stdio":
+            mcp.run(transport="stdio")
+        else:
+            mcp.run(transport=args.transport, host=args.host, port=args.port)
+    finally:
+        if worker:
+            worker.stop()
 
 
 if __name__ == "__main__":

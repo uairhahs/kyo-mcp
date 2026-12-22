@@ -23,7 +23,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 from kyo_mcp import database as db
-from kyo_mcp import store
+from kyo_mcp import store, sync
 from kyo_mcp.bundle_format import slugify
 from kyo_mcp.common import freshness, now_iso, parse_instant
 from kyo_mcp.lint import URGENT, lint_catalogue
@@ -416,8 +416,9 @@ def session_context(
     """What the SessionStart hook adds to a session: how to use Kyo, the
     current concepts about this project (tagged with its name first, then
     full-text matches, following `superseded_by` for deprecated matches),
-    cross-project `global`-tagged or `user`-type concepts, and a line on
-    upkeep that is waiting (unless `maintenance` is False)."""
+    cross-project `global`-tagged or `user`-type concepts, and a line each on
+    upkeep that is waiting and on syncing that needs the user (unless `maintenance` is False).
+    """
     name = _project_root(Path(cwd).expanduser().resolve()).name
     tag = project_tag(name)
     all_meta = db.query_catalog(db_path=db_path, include_body=False)
@@ -482,8 +483,10 @@ def session_context(
                 f"Global Kyo concepts ({len(shown_global)} shown{more_global}):"
             )
             lines.extend(_format_concept_line(row) for row in shown_global)
-    if maintenance and (waiting := _maintenance_line(db_path)):
-        lines.extend(["", waiting])
+    if maintenance:
+        notices = [_maintenance_line(db_path), sync.problem(db_path)]
+        if any(notices):
+            lines.extend(["", *filter(None, notices)])
     return "\n".join(lines)
 
 

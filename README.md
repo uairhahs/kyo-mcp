@@ -198,7 +198,38 @@ kyogit show <commit>
 kyogit revert <commit>   # undo one action
 ```
 
-It is local to the device. To back it up, add a **private** remote and push.
+It is local to the device until you turn on sync.
+
+## Sync between devices
+
+Kyo syncs through a git remote you own: a private repository on GitHub or
+GitLab, your own Forgejo, or a bare repository over SSH. There is no Kyo
+server or account, and git's own credentials are used. Make an **empty,
+private** repository, then:
+
+```bash
+kyo-cli sync setup git@example.com:me/kyo.git --device laptop   # the first device
+kyo-cli sync join git@example.com:me/kyo.git --device desktop   # each other device
+kyo-cli sync status
+```
+
+The label is stored in every commit, so the remote's host sees it. After
+that it is automatic: shortly after each write, and every five minutes while
+an agent has Kyo open, or when you use `kyo-cli`. Offline, writes work as
+usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
+
+- **Two devices changed one concept:** edits to different fields and
+  passages are combined. If both changed the same one, the newer stays, the
+  other is kept in the concept's `x-kyo-conflicts`, and `lint_catalogue`
+  lists it until someone settles it.
+- **It stops and asks** before spreading the loss of most of the catalogue,
+  and before pushing what looks like a key or token. It refuses a remote
+  that anyone can read, and never force-pushes.
+- **The host can read your notes.** They aren't encrypted. Anyone who can
+  write to the remote can change what your agents read, so give access to
+  no one else.
+- **Use one sync tool.** If a tool such as Syncthing or Dropbox also syncs
+  the bundle's folder between the same devices, take the folder out of it.
 
 ## A concept
 
@@ -379,6 +410,8 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 history init | log [--limit N]
+sync setup <url> --device LABEL | join <url> --device LABEL
+sync now [--allow-mass-removal] [--allow-secrets] | status | stop
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]
