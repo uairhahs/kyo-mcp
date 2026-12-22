@@ -645,13 +645,19 @@ class TestRun:
 
     def test_files_another_tool_brings_are_pushed(self, pair, run, monkeypatch):
         a, _ = pair
-        syncs = []
+        syncs, finished = [], []
         real = sync.sync_now
-        monkeypatch.setattr(
-            sync, "sync_now", lambda *args: syncs.append(1) or real(*args)
-        )
+
+        def counted(*args):
+            syncs.append(1)
+            result = real(*args)
+            finished.append(1)
+            return result
+
+        monkeypatch.setattr(sync, "sync_now", counted)
         run(a, pull_every=0)
-        self.until(lambda: syncs)
+        # A change during a sync is rightly followed by another one.
+        self.until(lambda: finished)
         file = a.bundle / "t/kyo-0.md"
         (a.bundle / "t/kyo-9.md.!sync").write_bytes(b"half")  # still arriving
         file.write_bytes(file.read_bytes() + b"Brought by another tool.\n")
