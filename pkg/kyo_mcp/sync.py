@@ -35,7 +35,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from kyo_mcp import history, store
@@ -50,6 +50,7 @@ BRANCH = "refs/heads/main"
 TRACKING = f"refs/remotes/{REMOTE}/main"
 INTERVAL = 300.0  # seconds between looks at the remote
 SETTLE = 5.0  # seconds to wait after a write, for the ones that follow
+POLL = 3.0  # seconds between looks at the bundle's files (watch)
 NETWORK_TIMEOUT = 120
 _ATTEMPTS = 5
 
@@ -664,11 +665,12 @@ def _connect(
     if code:
         raise SyncError(f"can't read {url}: {error}")
     heads = {line.split("\t")[1] for line in listed.splitlines() if "\t" in line}
-    if heads and not join:
-        raise SyncError(
-            f"{url} already has something in it. If it is your catalogue, from "
-            "another device, use `kyo-cli sync join`; otherwise make an empty one."
-        )
+    taken = SyncError(
+        f"{url} already has something in it. If it is your catalogue, from "
+        "another device, use `kyo-cli sync join`; otherwise make an empty one."
+    )
+    if heads and not join and BRANCH not in heads:
+        raise taken
     if join and BRANCH not in heads:
         raise SyncError(
             f"{url} has no catalogue yet. Run `kyo-cli sync setup` on the device "
@@ -681,6 +683,10 @@ def _connect(
             latest = _fetch(repo)
             if not concept_ids(repo.files(latest)):
                 raise SyncError(f"{url} is not a Kyo catalogue: it holds no concepts")
+        elif heads:  # fine if it is this history, pushed there by hand before
+            _fetch(repo)
+            if not repo.ok("merge-base", "HEAD", TRACKING):
+                raise taken
         (repo.path / history.DEVICE_FILE).write_text(f"{device}\n", encoding="utf-8")
         result = sync_now(db_path, interactive=True, _join=join)
     except BaseException:
@@ -689,9 +695,46 @@ def _connect(
     return {"remote": url, "device": device, **result}
 
 
-def setup(url: str, device: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
-    """Start syncing: put this device's catalogue in an empty remote."""
+def own_remotes(db_path: Optional[Path] = None) -> Dict[str, str]:
+    """The remotes the user has added to the history, by name."""
+    repo = _Repo(db_path, interactive=False)
+    if not repo.path.is_dir():
+        return {}
+    names = [n for n in repo.text("remote").splitlines() if n != REMOTE]
+    return {n: repo.text("config", "--get", f"remote.{n}.url") for n in names}
+
+
+def setup(
+    url: Optional[str], device: str, db_path: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Start syncing: put this device's catalogue in an empty remote. With no
+    URL, use the one remote the user already added to the history."""
+    if not url:
+        remotes = own_remotes(db_path)
+        if len(remotes) != 1:
+            raise SyncError(
+                "which remote? Give its URL"
+                + (f"; the history has {', '.join(remotes)}" if remotes else "")
+            )
+        url = next(iter(remotes.values()))
     return _connect(url, device, db_path, join=False)
+
+
+def offer(db_path: Optional[Path] = None) -> str:
+    """How to have the history pushed, for someone who has only started one."""
+    if configured(db_path):
+        return ""
+    remotes = own_remotes(db_path)
+    if len(remotes) == 1:
+        name, url = next(iter(remotes.items()))
+        return (
+            f"To push each change to {name} ({url}) from now on: "
+            "kyo-cli sync setup --device LABEL"
+        )
+    return (
+        "This history is only on this device. To push each change to a private "
+        "git remote of yours: kyo-cli sync setup URL --device LABEL"
+    )
 
 
 def join(url: str, device: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
@@ -805,6 +848,101 @@ class Worker:
             self._written.wait(INTERVAL)
 
 
+def _snapshot(bundle: Path) -> FrozenSet[Tuple[str, int, int]]:
+    """What the bundle's files look like from outside, to notice a change."""
+    seen = []
+    for folder, folders, names in os.walk(bundle):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        for name in names:
+            if name.startswith(".") or name.endswith(".!sync"):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                stat = os.stat(path)
+            except OSError:  # gone again, or a link to nowhere
+                continue
+            seen.append((path, stat.st_mtime_ns, stat.st_size))
+    return frozenset(seen)
+
+
+def _tell(db_path: Optional[Path], command: str) -> None:
+    """Run the user's command for a problem: once for each, then once a day
+    while it lasts."""
+    message = problem(db_path)
+    state = _load_state(db_path)
+    if not message:
+        if state.get("told"):
+            _save_state(db_path, told=None, told_at=None)
+        return
+    told_at = parse_instant(state.get("told_at"))
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if state.get("told") == message and told_at:
+        if now - told_at < datetime.timedelta(days=1):
+            return
+    try:
+        subprocess.run(
+            [command, "Kyo sync needs a look", message],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,  # stdout is for the command's JSON
+            timeout=60,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        _log.warning("Kyo sync: %s didn't take the alert: %s", command, e)
+        return
+    _save_state(db_path, told=message, told_at=now_iso())
+
+
+def watch(
+    db_path: Optional[Path] = None,
+    pull_every: float = INTERVAL,
+    on_problem: Optional[str] = None,
+    stopped: Optional[threading.Event] = None,
+) -> None:
+    """Sync until stopped: soon after any change to the bundle, whoever made
+    it, and every `pull_every` seconds for what other devices pushed (0 for
+    never, when this is the only device that pushes). For a machine where no
+    agent keeps Kyo open, such as a server that another tool brings the notes
+    to. After a failure it tries again, less and less often."""
+    if not configured(db_path):
+        raise SyncError("sync is not set up; see `kyo-cli sync setup` and `sync join`")
+    stopped = stopped or threading.Event()
+    bundle = store.bundle_dir(db_path)
+    seen: Optional[FrozenSet[Tuple[str, int, int]]] = None
+    next_try = 0.0
+    failures = 0
+    while not stopped.is_set() and configured(db_path):
+        now = _snapshot(bundle)
+        if seen is not None and now != seen:
+            # Wait for the changes that belong with this one, but not forever.
+            give_up = time.monotonic() + 60
+            while not stopped.wait(SETTLE) and time.monotonic() < give_up:
+                before, now = now, _snapshot(bundle)
+                if now == before:
+                    break
+        if stopped.is_set():
+            break
+        if now != seen or time.monotonic() >= next_try:
+            # Taken before the sync: a change during it is seen next time.
+            seen = now
+            try:
+                result = sync_now(db_path)
+            except Exception as e:  # noqa: BLE001 - keep going whatever it was
+                expected = isinstance(e, SyncError)
+                _log.warning("Kyo sync: %s", e, exc_info=not expected)
+                failures += 1
+                wait = min(60.0 * 2 ** (failures - 1), 900.0)
+            else:
+                failures = 0
+                wait = pull_every or float("inf")
+                if result["pushed"] or result["received"] or result["removed"]:
+                    _log.info("Kyo sync: %s", json.dumps(result))
+            next_try = time.monotonic() + wait
+            if on_problem:
+                _tell(db_path, on_problem)
+        stopped.wait(POLL)
+
+
 def after_command(wrote: bool, db_path: Optional[Path] = None) -> bool:
     """Start a sync that outlives a CLI command, if the command wrote
     something or it is time to look for others' changes."""
@@ -833,9 +971,11 @@ __all__ = [
     "automatic",
     "configured",
     "join",
+    "offer",
     "problem",
     "setup",
     "status",
     "stop",
     "sync_now",
+    "watch",
 ]

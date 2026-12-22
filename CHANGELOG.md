@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `kyo-cli sync run` keeps syncing without an agent: it pushes a few seconds
+  after the notes change, whichever tool changed them, and retries after a
+  failure. `--pull-every 0` is for a remote only this device pushes to, and
+  `--on-problem` names a program to call when syncing needs you.
+- `kyo-cli sync setup` without a URL uses the remote already added to the
+  history, also when the history was pushed there by hand.
+- `kyo-cli history init` says how to have the history pushed.
+
+### Fixed
+
+- The history leaves out files Resilio Sync is still receiving (`*.!sync`).
+
 ## 0.3.10 (2026-12-22)
 
 ### Fixed

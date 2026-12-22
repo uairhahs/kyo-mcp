@@ -132,10 +132,11 @@ def init(repo: Path, bundle: Path) -> Dict[str, Any]:
     # So that plain `git --git-dir=<repo> ...` works from any folder.
     _run(repo, bundle, "config", "core.bare", "false")
     _run(repo, bundle, "config", "core.worktree", str(bundle))
-    # Hidden files are a sync tool's or an editor's, never concepts (§3.1).
+    # Hidden files are a sync tool's or an editor's, never concepts (§3.1), and
+    # Resilio Sync names a file it is still receiving `note.md.!sync`.
     exclude = repo / "info" / "exclude"
     exclude.parent.mkdir(exist_ok=True)
-    exclude.write_text(".*\n", encoding="utf-8")
+    exclude.write_text(".*\n*.!sync\n", encoding="utf-8")
     # Record files byte for byte, whatever a .gitattributes in the bundle says.
     (repo / "info" / "attributes").write_text(
         "* -text -filter -ident -working-tree-encoding\n", encoding="utf-8"
