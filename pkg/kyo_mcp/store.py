@@ -77,6 +77,7 @@ from kyo_mcp.bundle_format import (
     body_link_targets,
     concept_files,
     declared_version,
+    is_host_path,
     is_valid_bundle_path,
     is_valid_kyo_id,
     link_label,
@@ -365,10 +366,12 @@ def unresolved_path_fields(
     row: Dict[str, Any], by_path: Dict[str, Any], fallback: bool
 ) -> List[str]:
     """`field: value` for each path field of a concept (other than
-    `superseded_by`) that names a concept file the bundle doesn't have."""
+    `superseded_by`) that names a concept file the bundle doesn't have. A
+    source on the machine's own disk isn't one of those."""
+    folders = {path.split("/", 1)[0] for path in by_path if "/" in path}
     out = []
     for field, value in _path_fields(row):
-        if field == "superseded_by":
+        if field == "superseded_by" or is_host_path(value, folders):
             continue
         target = resolve_path_field(
             value, row["bundle_path"], by_path.__contains__, fallback

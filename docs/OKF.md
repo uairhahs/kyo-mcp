@@ -143,9 +143,12 @@ than the last change.
 the bundle follows the specification, but what in it needs a person's
 attention. Its checks are broken links, unresolved `superseded_by`,
 malformed or passed `stale_after`, outdated reviews, deprecated nodes with
-no replacement, unknown statuses, orphans, and nodes without a description,
+no replacement, unknown statuses, duplicates, orphans, and nodes without a description,
 sources, or a current review. Every check reports its total, even when the
-list is cut at `limit`.
+list is cut at `limit`. A source on the machine's own disk (`~/...`, or
+an absolute path such as `/home/...`) is not counted as a broken link,
+though the validator warns about it (`W116`): §6.2 reads a leading `/` as
+the bundle's root.
 
 ## Upgrading a v0.2 bundle (§13)
 

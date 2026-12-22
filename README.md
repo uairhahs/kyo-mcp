@@ -145,7 +145,9 @@ kyo-cli import_claude_memory                # or name folders: ~/.claude/project
 short note on how to use Kyo and lists the current concepts about the
 project (those tagged with its name, then search matches). With
 `--replace-memory` the note also tells Claude to record memories in Kyo,
-tagged with the project's name, instead of writing memory files. In
+tagged with the project's name, instead of writing memory files. When some
+concepts may mislead (stale, duplicated, broken links), one more line says
+how many; `--no-maintenance` leaves it out. In
 `~/.claude/settings.json`:
 
 ```json
@@ -266,11 +268,11 @@ not as successful results containing error text.
 
 **Trust and curation**
 
-| Tool                    | What it does                                                                                              |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)          |
-| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                        |
-| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, orphans, missing sources |
+| Tool                    | What it does                                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                      |
+| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                    |
+| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
 
 **Bundles**
 
@@ -310,7 +312,7 @@ And offers three prompts, ready-made tasks a person can pick:
 
 | Prompt                       | What it asks for                                                                                           |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `curate_catalogue`           | Fix what an agent can: broken links, stale content, orphans, missing descriptions                          |
+| `curate_catalogue`           | Fix what an agent can: broken links, stale content, duplicates, orphans, missing descriptions              |
 | `review_queue [count]`       | Take you through the concepts waiting for your review, checking each one; it records only what you confirm |
 | `project_briefing <project>` | A briefing on a project from the nodes tagged with it (or matching it)                                     |
 
@@ -349,7 +351,7 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
-hook session-start [--replace-memory] [--limit N] [--no-global]
+hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]

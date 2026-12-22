@@ -254,3 +254,42 @@ def test_session_context_includes_global_stale_trust_and_superseded(tmp_path):
 
     no_global = session_context(cwd, include_global=False)
     assert "Global Kyo concepts" not in no_global
+
+
+def test_session_context_says_what_upkeep_is_waiting(tmp_path):
+    concept = {"type": "concept", "title": "Lonely", "description": "No links."}
+    store.save_concept({"id": "kyo-a", **concept}, "Body.\n", create=True)
+    store.save_concept(
+        {"id": "kyo-r", "type": "t", "title": "Retired", "status": "deprecated"},
+        "Body.\n",
+        create=True,
+    )
+    text = session_context(tmp_path)
+    # The rule is always there. An orphan, or a concept retired with nothing
+    # to replace it, isn't worth a line in every session.
+    assert "Keep it true as you work" in text
+    assert "Kyo upkeep waiting" not in text
+
+    store.save_concept({"id": "kyo-b", **concept}, "Body.\n", create=True)
+    store.save_concept(
+        {"id": "kyo-c", "type": "t", "title": "Old", "stale_after": "2000-01-01"},
+        "Body.\n",
+        create=True,
+    )
+    assert "Kyo upkeep waiting: stale 1, duplicates 1." in session_context(tmp_path)
+    assert "Kyo upkeep waiting" not in session_context(tmp_path, maintenance=False)
+
+
+@pytest.mark.asyncio
+async def test_hook_can_leave_out_the_maintenance_line(tmp_path, capsys, monkeypatch):
+    store.save_concept(
+        {"id": "kyo-c", "type": "t", "title": "Old", "stale_after": "2000-01-01"},
+        "Body.\n",
+        create=True,
+    )
+    monkeypatch.setattr("sys.stdin", None)
+    assert await cli_run(["hook", "session-start"]) == 0
+    assert "Kyo upkeep waiting" in capsys.readouterr().out
+    assert await cli_run(["hook", "session-start", "--no-maintenance"]) == 0
+    out = capsys.readouterr().out
+    assert "additionalContext" in out and "Kyo upkeep waiting" not in out

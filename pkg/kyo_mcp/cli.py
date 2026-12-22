@@ -43,6 +43,7 @@ Commands:
     move_bundle <new_dir>
     import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
+                       [--no-maintenance]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
 and exit with status 1.
@@ -664,6 +665,7 @@ def run_hook(args: argparse.Namespace) -> int:
                 replace_memory=args.replace_memory,
                 limit=args.limit,
                 include_global=not args.no_global,
+                maintenance=not args.no_maintenance,
             )
         )
     except Exception as e:
@@ -1011,6 +1013,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-global",
         action="store_true",
         help="Omit global-tagged and user-type concepts",
+    )
+    p.add_argument(
+        "--no-maintenance",
+        action="store_true",
+        help="Omit the line on upkeep that is waiting",
     )
     p.set_defaults(func=run_hook)
 

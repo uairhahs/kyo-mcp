@@ -12,7 +12,7 @@ cut short without saying so.
 """
 
 import datetime
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from kyo_mcp import database as db
 from kyo_mcp import store
@@ -24,7 +24,13 @@ from kyo_mcp.bundle_format import (
     resolve_path_field,
 )
 from kyo_mcp.common import freshness
-from kyo_mcp.okf_schema import STATUSES, blank, current_verifications, trust_tier
+from kyo_mcp.okf_schema import (
+    STATUSES,
+    blank,
+    current_verifications,
+    is_current_status,
+    trust_tier,
+)
 
 # Check name -> what it means, in the order the report lists them.
 CHECKS = {
@@ -36,12 +42,30 @@ CHECKS = {
     "review_outdated": "every review predates the last change, so it doesn't count (§5.3)",
     "deprecated_without_replacement": "deprecated with no superseded_by (§5.4)",
     "unknown_status": "a status other than draft, stable or deprecated (§5.4)",
+    "duplicates": "same title and description as another current concept",
     "orphans": "no links in or out: reachable only by search",
     "no_description": "no description for indexes, search and previews (§4.1)",
     "no_sources": "no sources: nothing records where the content came from (§5.1)",
     "unverified": "no current review by a person or a process (§5.3)",
     "not_concepts": "markdown files without frontmatter or type, skipped (§3.2)",
 }
+
+# What an agent can fix without the user. Reviews are a person's to give.
+AGENT_FIXABLE = [
+    "broken_links",
+    "superseded_by_unresolved",
+    "stale",
+    "deprecated_without_replacement",
+    "duplicates",
+    "orphans",
+    "no_description",
+]
+
+# The part of that worth raising at the start of a session: content that may
+# mislead whoever reads it. The rest can wait for a curation pass, and would
+# make the note permanent in most catalogues: some concepts rightly have no
+# links, and some are retired with nothing to replace them.
+URGENT = ["broken_links", "superseded_by_unresolved", "stale", "duplicates"]
 
 
 def lint_catalogue(
@@ -113,6 +137,9 @@ def lint_catalogue(
         if trust_tier(verified, generated) == "Unverified":
             add("unverified", row)
 
+    for row, twin in _duplicates(rows):
+        add("duplicates", row, f"same as {twin['id']}")
+
     selected = checks or list(CHECKS)
     out = {
         name: {"total": len(found[name]), "items": found[name][: max(0, limit)]}
@@ -125,6 +152,28 @@ def lint_catalogue(
         "findings": sum(c["total"] for c in out.values()),
         "checks": out,
     }
+
+
+def _duplicates(
+    rows: List[Dict[str, Any]],
+) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """(copy, original) for current concepts that share a title and a
+    description, ignoring case and spacing. The first by path is the
+    original. A shared title alone isn't enough: "Setup" can name many
+    things. Which one to keep is for the reader to judge."""
+    first: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    out = []
+    for row in sorted(rows, key=lambda r: r.get("bundle_path") or r["id"]):
+        if not is_current_status(row.get("status")) or blank(row.get("description")):
+            continue
+        title, description = (
+            " ".join(str(row.get(field) or "").split()).casefold()
+            for field in ("title", "description")
+        )
+        original = first.setdefault((title, description), row)
+        if original is not row:
+            out.append((row, original))
+    return out
 
 
 def _check_links(
@@ -154,4 +203,4 @@ def _check_links(
         add("broken_links", row, link)
 
 
-__all__ = ["CHECKS", "lint_catalogue"]
+__all__ = ["AGENT_FIXABLE", "CHECKS", "URGENT", "lint_catalogue"]
