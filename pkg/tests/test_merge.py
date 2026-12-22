@@ -257,6 +257,43 @@ class TestWholeBundle:
         concept, _ = OKFConcept.from_markdown(result.files[renamed].decode())
         assert concept.id == had
 
+    def test_a_copied_file_does_not_take_over_the_original(self):
+        base = {"t/a.md": note(), "t/z.md": note("[a](./a.md)\n", node_id="kyo-z")}
+        ours = {**base, "t/a-copy.md": note()}  # cp, so the id is copied too
+        result = merge(base, ours, {**base, "t/a.md": note("Edited.\n", NEW)})
+        assert b"Edited." in result.files["t/a.md"]
+        assert result.files["t/z.md"] == base["t/z.md"]
+        copy, body = OKFConcept.from_markdown(result.files["t/a-copy.md"].decode())
+        assert body == "Body.\n" and copy.id == store.path_derived_id("t/a-copy")
+
+        # With no shared version, the plainer name is the original.
+        files = merge({}, ours, {}).files
+        assert files["t/a.md"] == base["t/a.md"]
+
+    def test_names_every_system_can_store(self):
+        ours = {
+            "t/a: b?.md": note("See [c](./con.md).\n"),
+            "t/con.md": note(node_id="kyo-c"),
+            "t/caf\u00e9.md": note(node_id="kyo-d"),
+            "x. /p|q.png": b"p",
+        }
+        theirs = {"t/cafe\u0301.md": note(node_id="kyo-e")}
+        result = merge({}, ours, theirs)
+        assert set(result.files) == {
+            "t/a- b-.md",
+            "t/_con.md",
+            "t/caf\u00e9.md",
+            "t/caf\u00e9-kyo-e.md",
+            "x/p-q.png",
+        }
+        assert b"[c](./_con.md)" in result.files["t/a- b-.md"]
+        assert merge(result.files, result.files, result.files).renamed == {}
+
+    def test_a_file_and_a_folder_with_one_name(self):
+        result = merge({}, {"t": b"x"}, {"t/a.md": note()})
+        assert "t/a.md" in result.files and "t" not in result.files
+        assert b"x" in result.files.values()
+
     def test_other_files(self):
         base = {"index.md": b"a\nb\nc\n", "x.png": b"\x89\xff0"}
         ours = {"index.md": b"A\nb\nc\n", "x.png": b"\x89\xff1"}

@@ -25,6 +25,8 @@ import datetime
 import hashlib
 import json
 import posixpath
+import re
+import unicodedata
 from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -57,7 +59,7 @@ _OLDEST = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 @dataclasses.dataclass(frozen=True)
 class _Note:
     path: str  # without .md
-    data: bytes
+    data: bytes  # empty when it must be written out again
     concept: OKFConcept
     body: str
     links: List[Dict[str, str]]
@@ -93,9 +95,10 @@ def _is_concept_path(name: str) -> bool:
     )
 
 
-def _read(files: Files) -> _Side:
-    notes: Dict[str, _Note] = {}
+def _read(files: Files, base: Optional[_Side] = None) -> _Side:
+    parsed: Dict[str, Tuple[bytes, OKFConcept, str]] = {}
     others: Files = {}
+    claims: Dict[str, List[str]] = {}
     for name, data in sorted(files.items()):
         if not _is_concept_path(name):
             others[name] = data
@@ -106,12 +109,29 @@ def _read(files: Files) -> _Side:
             others[name] = data
             continue
         path = name[: -len(".md")]
+        parsed[path] = (data, concept, body)
+        if is_valid_kyo_id(concept.id):
+            claims.setdefault(concept.id, []).append(path)
+
+    # A copied file has the original's id. The original is the one at the
+    # path the id had before; failing that, `a.md` and not `a-copy.md`.
+    owner: Dict[str, str] = {}
+    for node_id, paths in claims.items():
+        before = base.notes.get(node_id) if base else None
+        owner[node_id] = (
+            before.path
+            if before and before.path in paths
+            else min(paths, key=lambda p: (len(p), p))
+        )
+    notes: Dict[str, _Note] = {}
+    for path, (data, concept, body) in parsed.items():
+        node_id = concept.id
+        if not is_valid_kyo_id(node_id) or owner[node_id] != path:
+            node_id = path_derived_id(path)
+            if concept.id:  # a copy: give it an id of its own
+                concept, data = concept.model_copy(update={"id": node_id}), b""
         links = concept.metadata.pop(KYO_LINKS_KEY, None)
         legacy = concept.metadata.pop(LEGACY_LINKS_KEY, None)
-        # The same rule as store.refresh: the first file to claim an id has it.
-        node_id = concept.id
-        if not is_valid_kyo_id(node_id) or node_id in notes:
-            node_id = path_derived_id(path)
         notes[node_id] = _Note(
             path,
             data,
@@ -121,6 +141,10 @@ def _read(files: Files) -> _Side:
         )
     index = files.get("index.md", b"").decode("utf-8", "replace")
     return _Side(notes, others, allows_root_fallback(declared_version_in(index)))
+
+
+def concept_ids(files: Files) -> Set[str]:
+    return set(_read(files).notes)
 
 
 # --- Three-way values ----------------------------------------------------------
@@ -354,6 +378,21 @@ def _merge_note(
 # --- The whole bundle ----------------------------------------------------------
 
 
+_FORBIDDEN = re.compile(r'[<>:"|?*\\\x00-\x1f]')
+_DEVICE_NAME = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", re.IGNORECASE)
+
+
+def _portable(name: str) -> str:
+    """`name` as every system can store it. Windows refuses some characters,
+    device names and trailing dots or spaces, and macOS takes two spellings
+    of one accented letter for the same name."""
+    parts = []
+    for part in unicodedata.normalize("NFC", name).split("/"):
+        part = _FORBIDDEN.sub("-", part).rstrip(". ") or "unnamed"
+        parts.append(f"_{part}" if _DEVICE_NAME.match(part) else part)
+    return "/".join(parts)
+
+
 def _with_suffix(name: str, suffix: str, taken: Set[str]) -> str:
     stem, extension = posixpath.splitext(name)
     candidate, n = f"{stem}-{suffix}{extension}", 2
@@ -373,6 +412,7 @@ def _final_paths(
         before = base.notes.get(node_id)
         return before is None or before.path != wanted[node_id], node_id
 
+    asked, wanted = wanted, {i: _portable(path) for i, path in wanted.items()}
     taken: Set[str] = set()
     out: Dict[str, str] = {}
     everyone = {path.casefold() for path in wanted.values()}
@@ -384,7 +424,8 @@ def _final_paths(
                 f"{path}.md", suffix, {f"{p}.md" for p in taken | everyone}
             )
             path = path[: -len(".md")]
-            renamed[f"{wanted[node_id]}.md"] = f"{path}.md"
+        if path != asked[node_id]:
+            renamed[f"{asked[node_id]}.md"] = f"{path}.md"
         taken.add(path.casefold())
         out[node_id] = path
     return out
@@ -436,10 +477,14 @@ def _relocator(
     return relocate
 
 
+def _same(a: _Note, b: _Note) -> bool:
+    return a.data == b.data if a.data and b.data else a.state() == b.state()
+
+
 def _edited(base: _Note, note: _Note, side: _Side) -> bool:
     """Whether a side changed a concept the other side deleted. A link that
     went because its target was deleted isn't an edit of this one."""
-    if base.data == note.data:
+    if _same(base, note):
         return False
     paths = {n.path for n in side.notes.values()}
     links = [k for k in base.links if resolve_link(k["target"], base.path) in paths]
@@ -452,12 +497,18 @@ def _merge_others(
 ) -> None:
     """Files that aren't readable concepts. A text file merges by line if it
     can; otherwise both versions stay, one under another name."""
-    taken = {name.casefold() for name in files}
+    # A folder's name is taken too: a file can't share it.
+    taken = {
+        "/".join(parts[: n + 1])
+        for parts in (name.casefold().split("/") for name in files)
+        for n in range(len(parts))
+    }
 
     def put(name: str, data: bytes) -> None:
-        to = name
-        if name.casefold() in taken:
-            to = _with_suffix(name, hashlib.sha256(data).hexdigest()[:8], taken)
+        to = _portable(name)
+        if to.casefold() in taken:
+            to = _with_suffix(to, hashlib.sha256(data).hexdigest()[:8], taken)
+        if to != name:
             renamed[name] = to
         taken.add(to.casefold())
         files[to] = data
@@ -501,7 +552,8 @@ def merge_bundles(
     they never shared a version). Paths are relative to the bundle, with
     forward slashes; hidden files should be left out."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    was, a, b = _read(base), _read(ours), _read(theirs)
+    was = _read(base)
+    a, b = _read(ours, was), _read(theirs, was)
     renamed: Dict[str, str] = {}
     restored: List[str] = []
     wanted: Dict[str, str] = {}
@@ -544,16 +596,15 @@ def merge_bundles(
             continue
         mine, other = at_a(node_id), at_b(node_id)
         before = at_base(node_id) if node_id in was.notes else None
-        raw = was.notes[node_id].data if before else None
-        if a.notes[node_id].data == b.notes[node_id].data:
+        if _same(a.notes[node_id], b.notes[node_id]):
             notes[node_id] = max(mine, other, key=_age)
-        elif raw == b.notes[node_id].data or (
-            before and other.state() == before.state()
-        ):
+        elif before and _same(was.notes[node_id], b.notes[node_id]):
             notes[node_id] = mine
-        elif raw == a.notes[node_id].data or (
-            before and mine.state() == before.state()
-        ):
+        elif before and _same(was.notes[node_id], a.notes[node_id]):
+            notes[node_id] = other
+        elif before and other.state() == before.state():
+            notes[node_id] = mine
+        elif before and mine.state() == before.state():
             notes[node_id] = other
         else:
             notes[node_id], clash = _merge_note(before, mine, other, now)
@@ -574,4 +625,4 @@ def merge_bundles(
     return MergeResult(files, sorted(conflicted), restored, renamed)
 
 
-__all__ = ["MergeResult", "merge_bundles"]
+__all__ = ["Files", "MergeResult", "concept_ids", "merge_bundles"]
