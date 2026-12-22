@@ -42,8 +42,9 @@ Commands:
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
     move_bundle <new_dir>
     history init | log [--limit N]
-    sync setup <url> --device LABEL | join <url> --device LABEL
+    sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
+    sync run [--pull-every MINUTES] [--on-problem COMMAND]
     import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
                        [--no-maintenance]
@@ -642,8 +643,31 @@ def cmd_history(args: argparse.Namespace) -> Any:
     with store.locked():
         repo, bundle = store.history_repository(), store.bundle_dir()
         if args.action == "init":
-            return history.init(repo, bundle)
+            from kyo_mcp import sync
+
+            result = history.init(repo, bundle)
+            next_step = sync.offer()
+            return {**result, "next": next_step} if next_step else result
         return history.log(repo, bundle, limit=args.limit)
+
+
+def _sync_run(args: argparse.Namespace) -> Any:
+    import logging
+    import signal
+    import threading
+
+    from kyo_mcp import sync
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    stopped = threading.Event()
+    for name in (signal.SIGINT, signal.SIGTERM):  # finish the sync under way
+        signal.signal(name, lambda *_: stopped.set())
+    sync.watch(
+        pull_every=max(args.pull_every, 0) * 60,
+        on_problem=args.on_problem,
+        stopped=stopped,
+    )
+    return {"stopped": True}
 
 
 def cmd_sync(args: argparse.Namespace) -> Any:
@@ -651,10 +675,15 @@ def cmd_sync(args: argparse.Namespace) -> Any:
     from kyo_mcp import sync
 
     if args.action in ("setup", "join"):
-        if not args.url or not args.device:
-            raise CommandError(f"sync {args.action} needs a URL and --device LABEL")
-        connect = sync.setup if args.action == "setup" else sync.join
-        return connect(args.url, args.device)
+        if not args.device:
+            raise CommandError(f"sync {args.action} needs --device LABEL")
+        if args.action == "setup":
+            return sync.setup(args.url, args.device)
+        if not args.url:
+            raise CommandError("sync join needs the remote's URL")
+        return sync.join(args.url, args.device)
+    if args.action == "run":
+        return _sync_run(args)
     if args.action == "now":
         return sync.sync_now(
             interactive=not args.background,
@@ -1031,11 +1060,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "action",
-        choices=["setup", "join", "now", "status", "stop"],
+        choices=["setup", "join", "now", "run", "status", "stop"],
         help="setup: put this catalogue in an empty private remote; join: sync "
-        "with one already there; now: sync at once; stop: disconnect this device",
+        "with one already there; now: sync at once; run: keep syncing after every "
+        "change, as a service; stop: disconnect this device",
     )
-    p.add_argument("url", nargs="?", help="The remote (setup and join)")
+    p.add_argument(
+        "url",
+        nargs="?",
+        help="The remote (setup and join). Setup without one uses the remote "
+        "you already added to the history",
+    )
+    p.add_argument(
+        "--pull-every",
+        type=float,
+        default=5,
+        metavar="MINUTES",
+        help="run: how often to look for other devices' changes; 0 for never, "
+        "when only this device pushes (default: 5)",
+    )
+    p.add_argument(
+        "--on-problem",
+        default=None,
+        metavar="COMMAND",
+        help="run: a program to call with a title and a message when syncing "
+        "needs you, once and then daily",
+    )
     p.add_argument(
         "--device",
         default=None,

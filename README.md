@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.10" src="https://img.shields.io/badge/version-0.3.10-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.11" src="https://img.shields.io/badge/version-0.3.11-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -218,6 +218,25 @@ that it is automatic: shortly after each write, and every five minutes while
 an agent has Kyo open, or when you use `kyo-cli`. Offline, writes work as
 usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 
+If you already added a remote to the history yourself, `kyo-cli sync setup
+--device laptop` without a URL uses that one.
+
+### As an off-site copy
+
+With one device in it, the remote is a backup with a history, and you don't
+need to sync anything else through it. If Resilio, Syncthing or the like
+already carries the notes between your devices, keep it, and set up the
+remote on one that is always on. There, let Kyo run as a service, since no
+agent keeps it open:
+
+```bash
+kyo-cli sync run --pull-every 0 --on-problem notify-me
+```
+
+It pushes a few seconds after the notes change, whichever tool changed them,
+and otherwise does nothing. `--on-problem` names a program that is called
+with a title and a message when syncing needs you.
+
 - **Two devices changed one concept:** edits to different fields and
   passages are combined. If both changed the same one, the newer stays, the
   other is kept in the concept's `x-kyo-conflicts`, and `lint_catalogue`
@@ -228,8 +247,10 @@ usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 - **The host can read your notes.** They aren't encrypted. Anyone who can
   write to the remote can change what your agents read, so give access to
   no one else.
-- **Use one sync tool.** If a tool such as Syncthing or Dropbox also syncs
-  the bundle's folder between the same devices, take the folder out of it.
+- **Between two devices, use one sync tool.** If Syncthing or the like also
+  carries the notes between devices that both sync here, it can replace one
+  side of an edit before Kyo merges it, so the newest file wins as it would
+  without Kyo.
 
 ## A concept
 
@@ -248,7 +269,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.10
+  by: kyo-mcp/0.3.11
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -410,8 +431,9 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 history init | log [--limit N]
-sync setup <url> --device LABEL | join <url> --device LABEL
+sync setup [url] --device LABEL | join <url> --device LABEL
 sync now [--allow-mass-removal] [--allow-secrets] | status | stop
+sync run [--pull-every MINUTES] [--on-problem COMMAND]
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]

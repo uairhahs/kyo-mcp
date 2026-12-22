@@ -600,3 +600,173 @@ async def test_the_commands(new, remote, capsys):
     assert result["waiting_to_push"] == 0 and result["last_synced"]
     assert (await cli("stop")) == (0, {"stopped": True})
     assert (await cli("now"))[0] == 1
+
+
+class TestRun:
+    @pytest.fixture(autouse=True)
+    def quick(self, monkeypatch):
+        monkeypatch.setattr(sync, "SETTLE", 0.05)
+        monkeypatch.setattr(sync, "POLL", 0.02)
+
+    @pytest.fixture
+    def run(self):
+        """Watch a device in the background until the test ends."""
+        running = []
+
+        def start(device, **options):
+            stopped = sync.threading.Event()
+            thread = sync.threading.Thread(
+                target=sync.watch,
+                args=(device.db,),
+                kwargs={**options, "stopped": stopped},
+            )
+            thread.start()
+            running.append((thread, stopped))
+
+        yield start
+        for thread, stopped in running:
+            stopped.set()
+            thread.join(20)
+            assert not thread.is_alive()
+
+    def until(self, check):
+        for _ in range(400):
+            if check():
+                return
+            sync.time.sleep(0.05)
+        raise AssertionError("it never happened")
+
+    def pushed(self, device):
+        git_dir = device.git("config", "--get", f"remote.{sync.REMOTE}.url").strip()
+        done = subprocess.run(
+            ["git", f"--git-dir={git_dir}", "log", "-p", "main"], capture_output=True
+        )
+        return done.stdout.decode()
+
+    def test_files_another_tool_brings_are_pushed(self, pair, run, monkeypatch):
+        a, _ = pair
+        syncs, finished = [], []
+        real = sync.sync_now
+
+        def counted(*args):
+            syncs.append(1)
+            result = real(*args)
+            finished.append(1)
+            return result
+
+        monkeypatch.setattr(sync, "sync_now", counted)
+        run(a, pull_every=0)
+        # A change during a sync is rightly followed by another one.
+        self.until(lambda: finished)
+        file = a.bundle / "t/kyo-0.md"
+        (a.bundle / "t/kyo-9.md.!sync").write_bytes(b"half")  # still arriving
+        file.write_bytes(file.read_bytes() + b"Brought by another tool.\n")
+        self.until(lambda: "Brought by another tool." in self.pushed(a))
+        assert "half" not in self.pushed(a)
+        count = len(syncs)
+        sync.time.sleep(0.5)
+        assert len(syncs) == count  # nothing changes, so nothing runs
+
+    def test_it_retries_and_pulls(self, pair, run, monkeypatch, tmp_path):
+        a, b = pair
+        monkeypatch.setattr(sync, "min", lambda *_: 0.1, raising=False)  # no backoff
+        (tmp_path / "remote.git").rename(tmp_path / "away")
+        a.edit("kyo-0", "Offline.\n")
+        run(a, pull_every=0.1)
+        self.until(lambda: sync.status(a.db)["error"])
+        (tmp_path / "away").rename(tmp_path / "remote.git")
+        self.until(lambda: "Offline." in self.pushed(a))
+        b.edit("kyo-1", "From b.\n")
+        b.sync()
+        self.until(lambda: b"From b." in a.files()["t/kyo-1.md"])
+
+    def test_it_ends_when_sync_is_stopped(self, pair, run):
+        a, _ = pair
+        run(a)
+        sync.stop(a.db)
+
+    def test_it_needs_setup(self, new):
+        with pytest.raises(sync.SyncError, match="not set up"):
+            sync.watch(new("a").db)
+
+    def test_a_problem_is_told_once_a_day(self, pair, monkeypatch):
+        a, _ = pair
+        told = []
+        real = subprocess.run
+
+        def fake(command, **options):
+            if command[0] != "tell":
+                return real(command, **options)
+            told.append(command[1:])
+            return subprocess.CompletedProcess(command, 0)
+
+        monkeypatch.setattr(subprocess, "run", fake)
+        a.edit("kyo-0", f"{TOKEN}\n")
+        with pytest.raises(sync.SyncBlocked):
+            a.sync()
+        sync._tell(a.db, "tell")
+        sync._tell(a.db, "tell")
+        assert len(told) == 1 and "t/kyo-0.md" in told[0][1]
+        assert TOKEN not in told[0][1]
+        sync._save_state(a.db, told_at="2026-01-01T00:00:00Z")
+        sync._tell(a.db, "tell")
+        assert len(told) == 2
+        a.edit("kyo-0", "Fixed.\n")
+        a.sync()
+        sync._tell(a.db, "tell")
+        assert len(told) == 2 and "told" not in sync._load_state(a.db)
+
+    def test_an_alert_that_failed_is_sent_again(self, pair):
+        a, _ = pair
+        sync._save_state(a.db, blocked=True, error="x")
+        sync._tell(a.db, "no-such-program-kyo")
+        assert "told" not in sync._load_state(a.db)
+
+
+class TestARemoteTheUserAdded:
+    def start(self, device, remote):
+        device.add("kyo-a")
+        history.init(store.history_repository(device.db), device.bundle)
+        device.git("remote", "add", "origin", remote)
+
+    def test_setup_uses_it(self, new, remote):
+        a = new("a")
+        self.start(a, remote)
+        assert remote in sync.offer(a.db)
+        a.git("push", "-q", "origin", "HEAD:refs/heads/main")  # by hand, before
+        a.edit("kyo-a", "Newer.\n")
+        result = sync.setup(None, "a", a.db)
+        assert result["remote"] == remote and result["pushed"]
+        assert sync.own_remotes(a.db) == {"origin": remote}  # left as it was
+        assert sync.offer(a.db) == ""
+
+    def test_setup_without_one_asks(self, new):
+        a = new("a")
+        a.add("kyo-a")
+        with pytest.raises(sync.SyncError, match="which remote"):
+            sync.setup(None, "a", a.db)
+
+
+async def test_history_init_offers_to_push(capsys):
+    store.save_concept({"id": "kyo-a", "type": "t", "title": "A"}, "x\n", create=True)
+    assert await cli_run(["history", "init"]) == 0
+    assert "kyo-cli sync setup URL" in json.loads(capsys.readouterr().out)["next"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM to catch")
+def test_the_run_command_ends_cleanly_on_sigterm(pair):
+    a, _ = pair
+    env = {**os.environ, "KYO_DB_PATH": str(a.db), "KYO_BUNDLE_DIR": str(a.bundle)}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "kyo_mcp.cli", "sync", "run", "--pull-every", "0"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    before = sync._load_state(a.db).get("tried")
+    sync._save_state(a.db, tried="2026-01-01T00:00:00Z")
+    TestRun().until(lambda: sync._load_state(a.db)["tried"] > "2026-01-02")
+    assert before
+    process.terminate()
+    out, _ = process.communicate(timeout=20)
+    assert process.returncode == 0 and json.loads(out) == {"stopped": True}
