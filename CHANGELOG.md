@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 (2026-12-22)
 
 ### Added
 
@@ -10,8 +10,7 @@
   same session.
 - The SessionStart hook gives the same upkeep rule. When content may mislead
   (stale concepts, broken links, duplicates), it adds one line with the
-  counts. `--no-maintenance` leaves
-  that line out.
+  counts. `--no-maintenance` leaves that line out.
 - `lint_catalogue` has a `duplicates` check: current concepts with the same
   title and description. The `curate_catalogue` prompt covers it too.
 - An optional git history of the bundle, started with
