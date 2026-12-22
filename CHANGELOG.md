@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.8 (2026-12-22)
+
+### Added
+
+- The MCP server sends instructions, so every client learns how to use Kyo
+  and keep it true, not only those with the skill or the SessionStart hook:
+  search first, and correct or retire a concept found to be wrong in the
+  same session.
+- The SessionStart hook gives the same upkeep rule. When content may mislead
+  (stale concepts, broken links, duplicates), it adds one line with the
+  counts. `--no-maintenance` leaves that line out.
+- `lint_catalogue` has a `duplicates` check: current concepts with the same
+  title and description. The `curate_catalogue` prompt covers it too.
+- An optional git history of the bundle, started with
+  `kyo-cli history init`: every write action is one commit that names what
+  was done, and edits made outside Kyo get commits of their own.
+  `kyo-cli history log` lists them. The repository is kept beside the
+  database, not in the bundle, so a sync tool never touches it.
+
+### Fixed
+
+- `lint_catalogue` no longer reports a source on the machine's own disk
+  (`~/notes.md`, `/home/me/repo/README.md`) as a broken link. The
+  specification's validator still warns about these (`W116`).
+
 ## 0.3.7 (2026-12-12)
 
 ### Added

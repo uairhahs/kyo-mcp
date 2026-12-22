@@ -18,7 +18,7 @@ import re
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple, TypeGuard
+from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple, TypeGuard
 from urllib.parse import quote, unquote
 
 import yaml
@@ -175,6 +175,24 @@ def resolve_link(href: str, from_path: str) -> Optional[str]:
     if target.startswith("..") or target in (".", ""):
         return None
     return target[: -len(".md")]
+
+
+# Top-level folders of a Unix file system that absolute source paths start with.
+_HOST_ROOTS = frozenset(
+    "Users Volumes etc home media mnt nix opt private root run srv tmp usr var".split()
+)
+
+
+def is_host_path(value: str, bundle_folders: Collection[str] = ()) -> bool:
+    """Whether a path field names a file on the machine (`~/notes.md`,
+    `/home/me/repo/README.md`) and not one in the bundle, where a leading
+    `/` means the bundle's root (§6.2). A top-level folder the bundle
+    really has wins. It goes by the path's form and never looks at the
+    disk: devices that share a bundle must get the same answer."""
+    if value.startswith("~/"):
+        return True
+    root = value[1:].split("/", 1)[0] if value.startswith("/") else ""
+    return root in _HOST_ROOTS and root not in bundle_folders
 
 
 def path_field_values(frontmatter: Dict[str, Any]) -> List[Tuple[str, str]]:

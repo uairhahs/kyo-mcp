@@ -697,3 +697,12 @@ class TestMoveKyoNode:
         with pytest.raises(ToolError, match="not found"):
             await move_kyo_node("nonexistent")
         assert get_concept_by_id(taken)["bundle_path"] == "concept/theirs"
+
+
+def test_server_instructions_name_real_tools():
+    """Clients without the skill or the hook get their guidance from here."""
+    from kyo_mcp import mcp_server
+
+    text = mcp_server.mcp.instructions or ""
+    for tool in ("search_knowledge", "update_kyo_node", "lint_catalogue"):
+        assert tool in text and callable(getattr(mcp_server, tool))

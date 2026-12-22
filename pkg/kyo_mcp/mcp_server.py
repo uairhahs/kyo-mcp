@@ -42,7 +42,7 @@ from kyo_mcp.database import (
     query_catalog,
 )
 from kyo_mcp.graph import build_graph, neighborhood
-from kyo_mcp.lint import CHECKS
+from kyo_mcp.lint import AGENT_FIXABLE, CHECKS
 from kyo_mcp.lint import lint_catalogue as lint_catalogue_report
 from kyo_mcp.okf_schema import (
     STATUSES,
@@ -68,11 +68,30 @@ from mcp.server.mcpserver.server import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+# Clients pass this to the model with the tools, so it reaches agents that
+# have neither the skill nor the SessionStart hook. Keep it short: it is in
+# the context of every session.
+INSTRUCTIONS = (
+    "Kyo is the user's long-term knowledge catalogue, shared by every agent "
+    "and device they use. Search it (search_knowledge, small limit) before "
+    "work on a project, host or recurring problem. Record what a later "
+    "session would need and couldn't cheaply rediscover, updating an existing "
+    "concept before creating a new one.\n\n"
+    "Keep it true as you work. Treat a concept as a lead, not proof. When one "
+    "turns out to be wrong or out of date, check the facts, then correct it "
+    "(update_kyo_node) or retire it (status deprecated, with superseded_by) in "
+    "the same session. When you create a concept, link it to those it relates "
+    "to. Ask the user before deleting one, and never record a review "
+    "yourself. To tidy the whole catalogue when the user asks, start from "
+    "lint_catalogue."
+)
+
 mcp = MCPServer(
     name="Kyo Catalogue Manager",
     title="Kyo Knowledge Catalogue",
     description="OKF v0.3 knowledge graph kept as plain markdown files, with optional Hindsight and Mnemosyne sync",
     version=VERSION,
+    instructions=INSTRUCTIONS,
 )
 
 
@@ -1273,15 +1292,15 @@ async def validate_okf_bundle(bundle_dir: str) -> str:
 async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) -> str:
     """What in the catalogue needs a person's attention: broken links,
     stale or unreviewed content, reviews older than the last change,
-    deprecated nodes with no replacement, orphans (no links in or out),
-    and nodes without a description or sources. Advice, not conformance:
-    see validate_okf_bundle for that.
+    deprecated nodes with no replacement, duplicates, orphans (no links in
+    or out), and nodes without a description or sources. Advice, not
+    conformance: see validate_okf_bundle for that.
 
     `checks` picks some of: unreadable, broken_links,
     superseded_by_unresolved, malformed_stale_after, stale,
     review_outdated, deprecated_without_replacement, unknown_status,
-    orphans, no_description, no_sources, unverified, not_concepts. Each
-    check reports its total and up to `limit` nodes."""
+    duplicates, orphans, no_description, no_sources, unverified,
+    not_concepts. Each check reports its total and up to `limit` nodes."""
     try:
         report = await _blocking(lint_catalogue_report, limit=limit, checks=checks)
     except ValueError as e:
@@ -1343,23 +1362,12 @@ async def stats_resource() -> str:
     return await catalogue_stats()
 
 
-# What an agent can fix. Reviews are a person's to give: review_queue.
-CURATION_CHECKS = [
-    "broken_links",
-    "superseded_by_unresolved",
-    "stale",
-    "deprecated_without_replacement",
-    "orphans",
-    "no_description",
-]
-
-
 @mcp.prompt(
     title="Curate the catalogue",
     description="Work through what the curation report says needs attention.",
 )
 async def curate_catalogue() -> str:
-    report = await lint_catalogue(checks=CURATION_CHECKS, limit=10)
+    report = await lint_catalogue(checks=AGENT_FIXABLE, limit=10)
     return (
         "Help me curate my Kyo catalogue. Here is its curation report:\n\n"
         f"{report}\n"
@@ -1368,7 +1376,9 @@ async def curate_catalogue() -> str:
         "check its claims against the live system or the source it cites. Then "
         "fix it with update_kyo_node, retire it (status deprecated, with "
         "superseded_by when something replaces it), or tell me why it should "
-        "stay as it is. Link an orphan to the concepts it relates to "
+        "stay as it is. For duplicates, keep the fuller one, carry over what "
+        "only the other says, and retire the other in its favour. Link an "
+        "orphan to the concepts it relates to "
         "(search_knowledge, then link_kyo_nodes). Ask me before deleting "
         "anything. Reviews are mine to give: the review_queue prompt takes me "
         "through the concepts waiting for one."

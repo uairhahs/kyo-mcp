@@ -26,6 +26,7 @@ from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.bundle_format import slugify
 from kyo_mcp.common import freshness, now_iso, parse_instant
+from kyo_mcp.lint import URGENT, lint_catalogue
 from kyo_mcp.okf_schema import is_current_status, parse_frontmatter, trust_tier
 
 MEMORY_TAG = "claude-memory"
@@ -243,6 +244,8 @@ def import_memory(
 
     with store.locked(db_path):
         store.refresh(db_path)
+        if not dry_run:
+            store.begin_action("Import Claude Code memory", db_path)
         for memory in parsed:
             existing = db.get_concept_by_id(memory["id"], db_path=db_path)
             if existing:
@@ -334,6 +337,12 @@ OVERLAP_NOTE = (
     "reason, a confirmed root cause, a convention the user set), updating "
     "an existing concept before creating a new one."
 )
+UPKEEP_NOTE = (
+    "Keep it true as you work: when a concept you read turns out to be wrong "
+    "or out of date, check the facts, then correct it (update_kyo_node) or "
+    "retire it (status deprecated, with superseded_by) in the same session. "
+    "Ask before deleting one."
+)
 REPLACE_NOTE = (
     "Kyo (MCP tools mcp__kyo__*) is the user's long-term memory, in place "
     "of Claude Code's memory folder: do not write memory files. To "
@@ -380,17 +389,35 @@ def _pick_current(
             picked.setdefault(final["id"], final)
 
 
+def _maintenance_line(db_path: Optional[Path] = None) -> str:
+    """One line on what in the catalogue may mislead a reader, or ""."""
+    report = lint_catalogue(limit=0, checks=URGENT, db_path=db_path)
+    counts = [
+        f"{name} {result['total']}"
+        for name, result in report["checks"].items()
+        if result["total"]
+    ]
+    if not counts:
+        return ""
+    return (
+        f"Kyo upkeep waiting: {', '.join(counts)}. Don't start on it unasked; "
+        "if the user has time for it, lint_catalogue lists the concepts."
+    )
+
+
 def session_context(
     cwd: "str | Path",
     replace_memory: bool = False,
     limit: int = 12,
     include_global: bool = True,
+    maintenance: bool = True,
     db_path: Optional[Path] = None,
 ) -> str:
     """What the SessionStart hook adds to a session: how to use Kyo, the
     current concepts about this project (tagged with its name first, then
     full-text matches, following `superseded_by` for deprecated matches),
-    and cross-project `global`-tagged or `user`-type concepts."""
+    cross-project `global`-tagged or `user`-type concepts, and a line on
+    upkeep that is waiting (unless `maintenance` is False)."""
     name = _project_root(Path(cwd).expanduser().resolve()).name
     tag = project_tag(name)
     all_meta = db.query_catalog(db_path=db_path, include_body=False)
@@ -417,6 +444,7 @@ def session_context(
         )
     rows = list(picked.values())
     lines = [(REPLACE_NOTE if replace_memory else OVERLAP_NOTE).format(tag=tag)]
+    lines.append(UPKEEP_NOTE)
     if rows:
         shown = rows[:limit]
         more = f", {len(rows) - limit} more by search" if len(rows) > limit else ""
@@ -454,6 +482,8 @@ def session_context(
                 f"Global Kyo concepts ({len(shown_global)} shown{more_global}):"
             )
             lines.extend(_format_concept_line(row) for row in shown_global)
+    if maintenance and (waiting := _maintenance_line(db_path)):
+        lines.extend(["", waiting])
     return "\n".join(lines)
 
 
@@ -462,6 +492,7 @@ def session_start_hook(
     replace_memory: bool = False,
     limit: int = 12,
     include_global: bool = True,
+    maintenance: bool = True,
 ) -> str:
     """The JSON a Claude Code SessionStart hook prints: the session's
     context as additionalContext. The hook input's `cwd` names the
@@ -479,6 +510,7 @@ def session_start_hook(
                     replace_memory=replace_memory,
                     limit=limit,
                     include_global=include_global,
+                    maintenance=maintenance,
                 ),
             }
         }

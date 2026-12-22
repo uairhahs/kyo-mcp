@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.7" src="https://img.shields.io/badge/version-0.3.7-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.8" src="https://img.shields.io/badge/version-0.3.8-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -145,7 +145,9 @@ kyo-cli import_claude_memory                # or name folders: ~/.claude/project
 short note on how to use Kyo and lists the current concepts about the
 project (those tagged with its name, then search matches). With
 `--replace-memory` the note also tells Claude to record memories in Kyo,
-tagged with the project's name, instead of writing memory files. In
+tagged with the project's name, instead of writing memory files. When some
+concepts may mislead (stale, duplicated, broken links), one more line says
+how many; `--no-maintenance` leaves it out. In
 `~/.claude/settings.json`:
 
 ```json
@@ -170,6 +172,34 @@ The hook runs in Claude Code's environment, not the MCP server's, so it
 needs `KYO_BUNDLE_DIR` there too, as above or in your shell profile. It
 never fails a session: if Kyo can't answer, it adds nothing and logs why.
 
+## History
+
+Kyo can keep a git history of the catalogue, so any change can be looked at
+or undone. It needs `git`, and is off until you start it, once per device:
+
+```bash
+kyo-cli history init
+kyo-cli history log
+```
+
+From then on each write is one commit that names it, such as
+`Update Postgres is the store (kyo-3f2a...)`, even when it changes several
+files. Edits made outside Kyo (an editor, a sync tool, another device) are
+committed apart from it, when Kyo next sees them.
+
+The repository is `history.git`, beside the database (on Linux in
+`~/.local/share/kyo/`). It is not inside the bundle on purpose: a sync tool
+can corrupt a shared `.git`, or roll it back along with your notes. It is
+an ordinary repository, so git does the rest:
+
+```bash
+alias kyogit='git --git-dir="$HOME/.local/share/kyo/history.git"'
+kyogit show <commit>
+kyogit revert <commit>   # undo one action
+```
+
+It is local to the device. To back it up, add a **private** remote and push.
+
 ## A concept
 
 This is what Kyo writes when an agent creates a node, links it, and a
@@ -187,7 +217,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.7
+  by: kyo-mcp/0.3.8
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -266,11 +296,11 @@ not as successful results containing error text.
 
 **Trust and curation**
 
-| Tool                    | What it does                                                                                              |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)          |
-| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                        |
-| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, orphans, missing sources |
+| Tool                    | What it does                                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                      |
+| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                    |
+| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
 
 **Bundles**
 
@@ -310,7 +340,7 @@ And offers three prompts, ready-made tasks a person can pick:
 
 | Prompt                       | What it asks for                                                                                           |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `curate_catalogue`           | Fix what an agent can: broken links, stale content, orphans, missing descriptions                          |
+| `curate_catalogue`           | Fix what an agent can: broken links, stale content, duplicates, orphans, missing descriptions              |
 | `review_queue [count]`       | Take you through the concepts waiting for your review, checking each one; it records only what you confirm |
 | `project_briefing <project>` | A briefing on a project from the nodes tagged with it (or matching it)                                     |
 
@@ -348,8 +378,9 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
+history init | log [--limit N]
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
-hook session-start [--replace-memory] [--limit N] [--no-global]
+hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]
@@ -498,6 +529,7 @@ pkg/kyo_mcp/
   bundle_format.py  paths, ids, links and path fields
   bundle.py         import, export and validation
   lint.py           the curation report
+  history.py        the optional git history of the bundle
   upgrade.py        v0.2 to v0.3 migration
   bridge.py         Hindsight and Mnemosyne
   claude_code.py    Claude Code memory import and SessionStart hook
