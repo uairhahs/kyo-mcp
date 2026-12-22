@@ -296,11 +296,11 @@ not as successful results containing error text.
 
 **Trust and curation**
 
-| Tool                    | What it does                                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                      |
-| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                    |
-| `lint_catalogue`        | What needs attention: broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
+| Tool                    | What it does                                                                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify_kyo_node`       | Record a human review, once the user confirms it in the client (or run `kyo-cli verify_concept`)                                      |
+| `get_node_trust_status` | Trust tier from current reviews, earlier reviews, freshness, lifecycle and sources                                                    |
+| `lint_catalogue`        | What needs attention: sync conflicts, broken links, stale or unreviewed nodes, outdated reviews, duplicates, orphans, missing sources |
 
 **Bundles**
 

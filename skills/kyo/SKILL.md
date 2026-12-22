@@ -121,7 +121,7 @@ work as reviewed.
   wrong or out of date, check the facts, then correct or retire it in the
   same session. No lint check can find a wrong fact; only a reader can.
 - `mcp__kyo__lint_catalogue()` reports what needs attention: broken links,
-  stale or unreviewed concepts, outdated reviews, duplicates, orphans,
+  sync conflicts, stale or unreviewed concepts, outdated reviews, duplicates, orphans,
   concepts without a description or sources. Run it when the user asks to tidy the
   catalogue, and fix what you can.
 - `mcp__kyo__delete_kyo_node` also deletes what was synced to Hindsight and

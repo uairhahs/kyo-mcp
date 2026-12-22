@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The merge that syncing devices will use (`kyo_mcp/merge.py`): it combines
+  two copies of a bundle concept by concept, follows moves, and keeps both
+  versions when two devices changed the same thing. Nothing calls it yet.
+- `lint_catalogue` has a `conflicts` check for what a merge couldn't settle.
+  `update_kyo_node` with `conflicts_settled` (`--conflicts-settled` in the
+  CLI) clears it.
+
 ## 0.3.8 (2026-12-22)
 
 ### Added

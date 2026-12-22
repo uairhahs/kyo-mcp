@@ -70,6 +70,7 @@ from kyo_mcp import database as db
 from kyo_mcp import history
 from kyo_mcp.bundle_format import (
     DEFAULT_RELATION,
+    KYO_CONFLICTS_KEY,
     KYO_LINKS_KEY,
     LEGACY_LINKS_KEY,
     PATH_FIELD_RELATIONS,
@@ -228,7 +229,7 @@ def write_file(file: Path, content: "str | bytes") -> None:
         raise
 
 
-def _normalized_links(entries: Any) -> List[Dict[str, str]]:
+def normalized_links(entries: Any) -> List[Dict[str, str]]:
     """`x-kyo-links` entries as {rel, target}, dropping malformed ones."""
     out: List[Dict[str, str]] = []
     for entry in entries if isinstance(entries, list) else []:
@@ -255,7 +256,7 @@ def render_concept(
     frontmatter = concept.to_frontmatter()
     frontmatter.pop(KYO_LINKS_KEY, None)
     frontmatter.pop(LEGACY_LINKS_KEY, None)
-    links = _normalized_links(kyo_links)
+    links = normalized_links(kyo_links)
     if links:
         frontmatter[KYO_LINKS_KEY] = links
     body = strip_links_block(body) or concept.default_body()
@@ -346,7 +347,7 @@ def _write_unfiled(
         concept = OKFConcept.model_validate({**full_row, "bundle_path": path})
         body = full_row.get("body_text") or ""
         inline = {resolve_link(h, path) for h in body_link_targets(body)}
-        links: List[Dict[str, str]] = _normalized_links(full_row.get("file_links"))
+        links: List[Dict[str, str]] = normalized_links(full_row.get("file_links"))
         for link in db.get_links(row["id"], direction="out", db_path=db_path):
             target = all_paths.get(link["target_id"])
             if target is None:
@@ -457,7 +458,7 @@ def _rebuild_links(
         ]
         targets += [
             (link["target"], link["rel"])
-            for link in _normalized_links(row.get("file_links"))
+            for link in normalized_links(row.get("file_links"))
         ]
         for field, value in _path_fields(row):
             target = resolve_path_field(value, path, ids.__contains__, fallback)
@@ -788,7 +789,7 @@ def refresh(
                     db_path=db_path,
                     merge_history=False,
                     file_stamp=_stamp(file, data),
-                    file_links=_normalized_links(links),
+                    file_links=normalized_links(links),
                 )
             except Exception as e:  # noqa: BLE001 - one file mustn't stop the rest
                 report["errors"].append(
@@ -846,7 +847,7 @@ def _index_written_file(
         db_path=db_path,
         merge_history=False,
         file_stamp=_stamp(file, data),
-        file_links=_normalized_links(links),
+        file_links=normalized_links(links),
     )
 
 
@@ -953,7 +954,7 @@ def _remove_file(file: Path, root: Path) -> None:
         folder = folder.parent
 
 
-def _moved_path_fields(
+def moved_path_fields(
     row: Dict[str, Any],
     from_old: str,
     from_new: str,
@@ -1081,7 +1082,7 @@ def move_concept(
             src_new = remap(src_old)
             body = r.get("body_text") or ""
             new_body = rewrite_body_links(body, src_old, src_new, remap)
-            links = _normalized_links(r.get("file_links"))
+            links = normalized_links(r.get("file_links"))
             new_links = [
                 {
                     **link,
@@ -1089,7 +1090,7 @@ def move_concept(
                 }
                 for link in links
             ]
-            fields = _moved_path_fields(
+            fields = moved_path_fields(
                 r,
                 src_old,
                 src_new,
@@ -1168,6 +1169,27 @@ def update_concept(
         return save_concept(merged, body, db_path=db_path, _refresh=False)
 
 
+def settle_conflicts(
+    concept_id: str,
+    changes: Optional[Dict[str, Any]] = None,
+    body: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """update_concept, also removing what a sync merge left to settle."""
+    with locked(db_path):
+        refresh(db_path)
+        current = db.get_concept_by_id(concept_id, db_path=db_path)
+        if current is None:
+            return None
+        metadata = dict(current.get("metadata") or {})
+        metadata.pop(KYO_CONFLICTS_KEY, None)
+        merged = {**current, **(changes or {}), "metadata": metadata, "id": concept_id}
+        begin_action(
+            f"Settle conflicts in {current.get('title')} ({concept_id})", db_path
+        )
+        return save_concept(merged, body, db_path=db_path, _refresh=False)
+
+
 def verify_concept(
     concept_id: str, event: Dict[str, Any], db_path: Optional[Path] = None
 ) -> bool:
@@ -1204,7 +1226,7 @@ def delete_concept(
         path = row.get("bundle_path")
         begin_action(f"Delete {row.get('title')} ({concept_id})", db_path)
         for source in db.query_catalog(db_path=db_path, include_body=False):
-            links = _normalized_links(source.get("file_links"))
+            links = normalized_links(source.get("file_links"))
             if source["id"] == concept_id or not source.get("bundle_path"):
                 continue
             kept = [
@@ -1238,7 +1260,7 @@ def add_link(
         missing = [i for i, c in ((source_id, source), (target_id, target)) if not c]
         if missing or source is None or target is None:
             raise KeyError(f"Concept(s) not found: {', '.join(missing)}")
-        links = _normalized_links(source.get("file_links"))
+        links = normalized_links(source.get("file_links"))
         entry = {"rel": relation, "target": f"/{target['bundle_path']}.md"}
         if entry not in links:
             begin_action(f"Link {source_id} to {target_id} ({relation})", db_path)
@@ -1263,7 +1285,7 @@ def remove_link(
         if not source or not target:
             return 0, False
         src, tgt = source["bundle_path"], target["bundle_path"]
-        links = _normalized_links(source.get("file_links"))
+        links = normalized_links(source.get("file_links"))
         kept = [
             link
             for link in links

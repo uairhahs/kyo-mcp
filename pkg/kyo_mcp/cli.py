@@ -245,11 +245,12 @@ def cmd_update_concept(args: argparse.Namespace) -> Any:
         changes["sources"] = []
     elif args.source is not None:
         changes["sources"] = _parse_sources(args.source)
-    if not changes and args.content is None:
+    if not changes and args.content is None and not args.conflicts_settled:
         raise CommandError("Nothing to update: pass at least one field")
     if args.content is not None or {"title", "description", "type"} & set(changes):
         changes["generated"] = {"by": GENERATOR, "at": now_iso()}
-    updated = store.update_concept(args.concept_id, changes, body=args.content)
+    save = store.settle_conflicts if args.conflicts_settled else store.update_concept
+    updated = save(args.concept_id, changes, body=args.content)
     if updated is None:
         raise CommandError(f"Concept {args.concept_id} not found")
     return {
@@ -809,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace sources (resource or JSON object, repeatable)",
     )
     p.add_argument("--clear-sources", action="store_true", help="Remove all sources")
+    p.add_argument(
+        "--conflicts-settled",
+        action="store_true",
+        help="Remove the x-kyo-conflicts a sync merge left",
+    )
     p.set_defaults(func=cmd_update_concept)
 
     p = subparsers.add_parser("create_link")
