@@ -310,6 +310,24 @@ class TestConnecting:
         settle(a, c)
         assert a.body("kyo-c") == "Only here.\n" and len(a.files()) == 5
 
+    def test_join_knows_old_copies_from_new_notes(self, pair, new, remote):
+        a, b = pair
+        c = new("c")
+        shutil.copytree(a.bundle, c.bundle)  # as another sync tool leaves it
+        c.add("kyo-c", "Only here.\n")  # so the histories share no commit
+        history.init(store.history_repository(c.db), c.bundle)
+        store.delete_concept("kyo-0", db_path=a.db)
+        store.delete_concept("kyo-1", db_path=a.db)
+        a.edit("kyo-2", "Newer.\n")
+        a.sync()
+        c.edit("kyo-1", "Edited here since.\n")
+        result = sync.join(remote, "c", c.db)
+        settle(a, b, c)
+        assert a.body("kyo-0") is None  # an old copy doesn't undo a deletion
+        assert a.body("kyo-1") == "Edited here since.\n"  # an edit does
+        assert result["restored"] == result["conflicts"] == ["kyo-1"]
+        assert c.body("kyo-2") == "Newer.\n" and a.body("kyo-c") == "Only here.\n"
+
     def test_a_separate_history_is_refused_without_join(self, pair, new, remote):
         c = new("c")
         c.add("kyo-c")
@@ -444,6 +462,14 @@ class TestHostileRemote:
         a.edit("kyo-0", "Later.\n", at="2099-01-01T00:00:00Z")
         a.sync()
         assert "t/kyo-0.md" in b.sync()["warnings"][0]
+        # A background sync has no one to tell, so it is kept for the next session.
+        b.sync()
+        assert "t/kyo-0.md" in sync.status(b.db)["warnings"][0]
+        assert "clock" in sync.problem(b.db)
+        a.edit("kyo-0", "Corrected.\n", at="2026-01-01T00:00:00Z")
+        a.sync()
+        b.sync()
+        assert "warnings" not in sync.status(b.db) and not sync.problem(b.db)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need privileges")

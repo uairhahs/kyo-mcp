@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `kyo-cli sync join` on a device that already had a copy of the notes, from
+  another sync tool, brought back notes deleted since. It now tells an old
+  copy from a new or edited note.
+- The warning about notes dated in the future was lost when the sync ran in
+  the background. `kyo-cli sync status` and the SessionStart hook show it.
+
 ## 0.3.9 (2026-12-22)
 
 ### Added

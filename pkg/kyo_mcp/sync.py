@@ -358,6 +358,25 @@ def _apply(
         return True
 
 
+def _last_shared(repo: _Repo, head: str, remote: str, mine: Files) -> Files:
+    """What to merge from when two histories share no commit, as when another
+    sync tool copied the notes: for each file here, its latest version that
+    the remote's history has too. An old copy is then known from a new note,
+    and doesn't bring back what was deleted since."""
+    theirs = {
+        line.split(b" ", 1)[0]
+        for line in repo.run("rev-list", "--objects", remote).splitlines()
+    }
+    shared: Dict[str, bytes] = {}
+    for line in repo.run("rev-list", "--objects", head).splitlines():  # newest first
+        object_id, _, raw = line.partition(b" ")
+        name = raw.decode("utf-8", "replace")
+        if object_id in theirs and name in mine:
+            shared.setdefault(name, object_id)
+    contents = repo.objects(shared.values())
+    return {name: contents[object_id] for name, object_id in shared.items()}
+
+
 def _find_secret(data: bytes) -> Optional[str]:
     return next((kind for kind, rx in _SECRETS.items() if rx.search(data)), None)
 
@@ -404,15 +423,15 @@ class _Moved(Exception):
     """The bundle or the remote changed during a sync: start over."""
 
 
-def _future_dates(files: Files, changed: Iterable[str]) -> List[str]:
+def _future_dates(files: Files) -> List[str]:
     """Concepts dated later than now. They would win every conflict."""
     limit = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
     out = []
-    for name in sorted(changed):
+    for name, data in sorted(files.items()):
         if not name.endswith(".md"):
             continue
         try:
-            concept, _ = OKFConcept.from_markdown(files[name].decode("utf-8"))
+            concept, _ = OKFConcept.from_markdown(data.decode("utf-8"))
         except Exception:  # noqa: BLE001 - not a concept, or not readable
             continue
         at = parse_instant(concept.generated.at if concept.generated else None)
@@ -456,6 +475,8 @@ def _attempt(
                 "the remote holds a catalogue with a separate history. To combine "
                 "the two, run `kyo-cli sync stop` and `kyo-cli sync join`."
             )
+        else:
+            base = _last_shared(repo, head, remote, mine)
     if head is None:
         base, merged = {}, merge_bundles(theirs, theirs, theirs)
     elif remote is None:
@@ -502,12 +523,11 @@ def _attempt(
         pushed = True
 
     result = _result(pushed, mine, files, merged)
-    changed = {n for n in files if mine.get(n) != files[n]}
-    if late := _future_dates(files, changed | {n for n in files if n not in theirs}):
-        result["warnings"] = [
-            f"dated in the future, so they win every conflict; check the clock of "
-            f"the device that wrote them: {', '.join(late[:10])}"
-        ]
+    late = _future_dates(files)
+    result["warnings"] = late and [
+        "these notes are dated in the future, so they win every conflict; check "
+        f"the clock of the device that wrote them: {', '.join(late[:10])}"
+    ]
     return result
 
 
@@ -546,6 +566,10 @@ def sync_now(
             blocked = isinstance(e, SyncBlocked) or None
             _save_state(db_path, error=str(e), blocked=blocked)
             raise
+        # Kept, as a sync in the background has nobody to tell. One that had
+        # nothing to do looked at no notes, and leaves them as they were.
+        if "warnings" in result:
+            _save_state(db_path, warnings=result["warnings"] or None)
         _save_state(db_path, synced=now_iso(), error=None, blocked=None)
         return result
 
@@ -705,11 +729,13 @@ def status(db_path: Optional[Path] = None) -> Dict[str, Any]:
         "waiting_to_push": int(repo.text("rev-list", "--count", since)),
         "error": state.get("error"),
         "needs_you": bool(state.get("blocked")),
+        **({"warnings": state["warnings"]} if state.get("warnings") else {}),
     }
 
 
 def problem(db_path: Optional[Path] = None) -> str:
-    """One line if syncing needs the user, or has failed for days, else ""."""
+    """One line if syncing needs the user, has failed for days, or found
+    something to warn about, else ""."""
     if not configured(db_path):
         return ""
     state = _load_state(db_path)
@@ -720,6 +746,8 @@ def problem(db_path: Optional[Path] = None) -> str:
         days = (datetime.datetime.now(datetime.timezone.utc) - synced).days
         if days >= 2:
             return f"Kyo has not synced for {days} days: {state['error']}"
+    if state.get("warnings"):
+        return f"Kyo sync warning, for the user: {'; '.join(state['warnings'])}"
     return ""
 
 
