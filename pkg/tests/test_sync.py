@@ -126,10 +126,10 @@ def test_both_changed_the_same_and_different_things(pair):
 
 def test_edits_made_outside_kyo_are_synced(pair):
     a, b = pair
-    (a.bundle / "notes.txt").write_text("plain\n")
+    (a.bundle / "notes.txt").write_bytes(b"plain\r\n")
     a.sync()
     b.sync()
-    assert (b.bundle / "notes.txt").read_bytes() == b"plain\n"
+    assert (b.bundle / "notes.txt").read_bytes() == b"plain\r\n"
 
 
 def test_offline_writes_go_out_later(pair, remote, tmp_path):

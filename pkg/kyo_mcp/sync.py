@@ -421,6 +421,19 @@ def _future_dates(files: Files, changed: Iterable[str]) -> List[str]:
     return out
 
 
+def _result(
+    pushed: bool, before: Files, after: Files, merged: MergeResult
+) -> Dict[str, Any]:
+    return {
+        "pushed": pushed,
+        "received": len([n for n in after if before.get(n) != after[n]]),
+        "removed": len([n for n in before if n not in after]),
+        "conflicts": merged.conflicted,
+        "restored": merged.restored,
+        "renamed": merged.renamed,
+    }
+
+
 def _attempt(
     repo: _Repo, join: bool, allow_mass_removal: bool, allow_secrets: bool
 ) -> Dict[str, Any]:
@@ -429,6 +442,8 @@ def _attempt(
         head = _commit_local(repo)
     if head is None and remote is None:
         raise SyncBlocked("there is nothing to sync yet: the catalogue is empty")
+    if head == remote:  # the usual case, so it reads no notes
+        return _result(False, {}, {}, MergeResult({}, [], [], {}))
     mine, theirs = repo.files(head), repo.files(remote)
     base: Files = {}
     if head and remote:
@@ -486,15 +501,8 @@ def _attempt(
         repo.run("update-ref", TRACKING, outgoing)
         pushed = True
 
+    result = _result(pushed, mine, files, merged)
     changed = {n for n in files if mine.get(n) != files[n]}
-    result: Dict[str, Any] = {
-        "pushed": pushed,
-        "received": len(changed),
-        "removed": len([n for n in mine if n not in files]),
-        "conflicts": merged.conflicted,
-        "restored": merged.restored,
-        "renamed": merged.renamed,
-    }
     if late := _future_dates(files, changed | {n for n in files if n not in theirs}):
         result["warnings"] = [
             f"dated in the future, so they win every conflict; check the clock of "
