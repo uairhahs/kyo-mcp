@@ -41,6 +41,7 @@ Commands:
     validate_bundle <bundle_dir> [--strict]
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
     move_bundle <new_dir>
+    history init | log [--limit N]
     import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
                        [--no-maintenance]
@@ -623,10 +624,23 @@ def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
     if args.bundle_dir:
         return upgrade_bundle(args.bundle_dir, **kwargs)
     with store.locked():
+        if args.write:
+            store.begin_action("Upgrade the bundle to OKF v0.3")
         report = upgrade_bundle(str(store.bundle_dir()), **kwargs)
         if args.write:
             store.refresh()
         return report
+
+
+def cmd_history(args: argparse.Namespace) -> Any:
+    """Start the bundle's git history, or list its latest commits."""
+    from kyo_mcp import history
+
+    with store.locked():
+        repo, bundle = store.history_repository(), store.bundle_dir()
+        if args.action == "init":
+            return history.init(repo, bundle)
+        return history.log(repo, bundle, limit=args.limit)
 
 
 def cmd_move_bundle(args: argparse.Namespace) -> Any:
@@ -973,6 +987,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--description", default=None, help="Bundle description, if it has none"
     )
     p.set_defaults(func=cmd_upgrade_bundle)
+
+    p = subparsers.add_parser(
+        "history", help="A local git history of the bundle, one commit per write"
+    )
+    p.add_argument(
+        "action",
+        choices=["init", "log"],
+        help="init: start it (nothing is recorded until then); log: latest commits",
+    )
+    p.add_argument("--limit", type=int, default=20, help="Commits listed by log")
+    p.set_defaults(func=cmd_history)
 
     p = subparsers.add_parser(
         "move_bundle",

@@ -67,6 +67,7 @@ else:
 
 
 from kyo_mcp import database as db
+from kyo_mcp import history
 from kyo_mcp.bundle_format import (
     DEFAULT_RELATION,
     KYO_LINKS_KEY,
@@ -81,6 +82,7 @@ from kyo_mcp.bundle_format import (
     is_valid_bundle_path,
     is_valid_kyo_id,
     link_label,
+    one_line,
     path_derived_id,
     path_field_values,
     relative_link,
@@ -99,6 +101,8 @@ _lock = threading.RLock()
 # Lock file -> (open descriptor, nesting depth) for the locks this process
 # holds. Guarded by _lock, which is held for as long as any entry exists.
 _held: Dict[Path, Tuple[int, int]] = {}
+# Lock file -> what the writes under that lock are for (begin_action).
+_actions: Dict[Path, str] = {}
 
 
 def bundle_dir(db_path: Optional[Path] = None) -> Path:
@@ -133,6 +137,9 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
     An exclusive lock on a file beside the database (flock, or msvcrt's
     byte lock on Windows); the system drops it when the process exits, so a
     crashed process never leaves it held.
+
+    The writes made under one outermost lock are one action: they become
+    one commit in the history, if there is one (begin_action).
     """
     with _lock:
         file = _lock_file(db_path)
@@ -148,8 +155,13 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
         _held[file] = (fd, depth + 1)
         try:
             yield
+            if depth == 0 and file in _actions:
+                history.commit(
+                    history_repository(db_path), bundle_dir(db_path), _actions[file]
+                )
         finally:
             if depth == 0:
+                _actions.pop(file, None)
                 del _held[file]
                 try:
                     _release(fd)
@@ -157,6 +169,35 @@ def locked(db_path: Optional[Path] = None) -> Iterator[None]:
                     os.close(fd)
             else:
                 _held[file] = (fd, depth)
+
+
+def history_repository(db_path: Optional[Path] = None) -> Path:
+    """Where the bundle's git history is kept, if it has one (history.py)."""
+    path = Path(db_path) if db_path is not None else db.default_db_path()
+    return path.expanduser().resolve().parent / history.REPOSITORY
+
+
+def begin_action(message: str, db_path: Optional[Path] = None) -> None:
+    """Say what the coming writes are for. Call it under the lock, after the
+    refresh and before the first write.
+
+    The first call under a lock names the action, so a move that rewrites
+    ten files is one commit, called a move. Edits already waiting in the
+    bundle are committed first, so they aren't taken for part of it. If
+    the action raises, nothing is committed under its name; what it did
+    write is committed with the next edits found."""
+    file = _lock_file(db_path)
+    if file not in _held:
+        raise RuntimeError("begin_action needs the store's lock")
+    if file not in _actions:
+        _record_outside_edits(db_path)
+        _actions[file] = one_line(message)
+
+
+def _record_outside_edits(db_path: Optional[Path]) -> None:
+    history.commit(
+        history_repository(db_path), bundle_dir(db_path), history.OUTSIDE_EDITS
+    )
 
 
 # --- Files -------------------------------------------------------------------
@@ -768,6 +809,9 @@ def refresh(
             report["broken_links"] = _rebuild_links(db_path, changed_ids=scoped)
         report["pending_memory_deletions"] = len(db.list_pending_deletions(db_path))
         _record_bundle_root(root, db_path)
+        changes = report["indexed"] or report["removed"] or report["written"]
+        if changes and _lock_file(db_path) not in _actions:
+            _record_outside_edits(db_path)
         return report
 
 
@@ -877,6 +921,10 @@ def save_concept(
             path = _free_path(base, node_id, taken, root)
         concept = concept.model_copy(update={"bundle_path": path})
 
+        begin_action(
+            f"{'Update' if existing else 'Create'} {concept.title or path} ({node_id})",
+            db_path,
+        )
         file = root / f"{path}.md"
         text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
@@ -1079,6 +1127,7 @@ def move_concept(
                     f"moved: {e}"
                 ) from e
 
+        begin_action(f"Move {old} to {new} ({concept_id})", db_path)
         save_concept(
             {**row, **fields},
             body,
@@ -1131,6 +1180,7 @@ def verify_concept(
             return False
         actor = str(event.get("by", "")).removeprefix("human:")
         entry = {**event, "by": f"human:{actor}"}
+        begin_action(f"Review {current.get('title')} ({concept_id})", db_path)
         save_concept({**current, "verified": [entry]}, db_path=db_path, _refresh=False)
         return True
 
@@ -1152,6 +1202,7 @@ def delete_concept(
         if row is None:
             return False
         path = row.get("bundle_path")
+        begin_action(f"Delete {row.get('title')} ({concept_id})", db_path)
         for source in db.query_catalog(db_path=db_path, include_body=False):
             links = _normalized_links(source.get("file_links"))
             if source["id"] == concept_id or not source.get("bundle_path"):
@@ -1190,6 +1241,7 @@ def add_link(
         links = _normalized_links(source.get("file_links"))
         entry = {"rel": relation, "target": f"/{target['bundle_path']}.md"}
         if entry not in links:
+            begin_action(f"Link {source_id} to {target_id} ({relation})", db_path)
             save_concept(
                 source, kyo_links=links + [entry], db_path=db_path, _refresh=False
             )
@@ -1219,6 +1271,7 @@ def remove_link(
             or (relation is not None and link["rel"] != relation)
         ]
         if kept != links:
+            begin_action(f"Unlink {source_id} from {target_id}", db_path)
             save_concept(source, kyo_links=kept, db_path=db_path, _refresh=False)
         inline = tgt in {
             resolve_link(h, src)

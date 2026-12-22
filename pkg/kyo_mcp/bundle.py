@@ -253,6 +253,7 @@ def _import_files(
     root: Path, target_root: Path, db_path: Optional[Path]
 ) -> Dict[str, Any]:
     store.refresh(db_path)
+    store.begin_action(f"Import the bundle {root.name}", db_path)
     by_path = {
         r["bundle_path"]: r
         for r in db.query_catalog(db_path=db_path)

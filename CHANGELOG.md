@@ -14,6 +14,11 @@
   that line out.
 - `lint_catalogue` has a `duplicates` check: current concepts with the same
   title and description. The `curate_catalogue` prompt covers it too.
+- An optional git history of the bundle, started with
+  `kyo-cli history init`: every write action is one commit that names what
+  was done, and edits made outside Kyo get commits of their own.
+  `kyo-cli history log` lists them. The repository is kept beside the
+  database, not in the bundle, so a sync tool never touches it.
 
 ### Fixed
 

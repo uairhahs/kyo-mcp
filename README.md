@@ -172,6 +172,34 @@ The hook runs in Claude Code's environment, not the MCP server's, so it
 needs `KYO_BUNDLE_DIR` there too, as above or in your shell profile. It
 never fails a session: if Kyo can't answer, it adds nothing and logs why.
 
+## History
+
+Kyo can keep a git history of the catalogue, so any change can be looked at
+or undone. It needs `git`, and is off until you start it, once per device:
+
+```bash
+kyo-cli history init
+kyo-cli history log
+```
+
+From then on each write is one commit that names it, such as
+`Update Postgres is the store (kyo-3f2a...)`, even when it changes several
+files. Edits made outside Kyo (an editor, a sync tool, another device) are
+committed apart from it, when Kyo next sees them.
+
+The repository is `history.git`, beside the database (on Linux in
+`~/.local/share/kyo/`). It is not inside the bundle on purpose: a sync tool
+can corrupt a shared `.git`, or roll it back along with your notes. It is
+an ordinary repository, so git does the rest:
+
+```bash
+alias kyogit='git --git-dir="$HOME/.local/share/kyo/history.git"'
+kyogit show <commit>
+kyogit revert <commit>   # undo one action
+```
+
+It is local to the device. To back it up, add a **private** remote and push.
+
 ## A concept
 
 This is what Kyo writes when an agent creates a node, links it, and a
@@ -350,6 +378,7 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
+history init | log [--limit N]
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
 sync_all [--verify]
@@ -500,6 +529,7 @@ pkg/kyo_mcp/
   bundle_format.py  paths, ids, links and path fields
   bundle.py         import, export and validation
   lint.py           the curation report
+  history.py        the optional git history of the bundle
   upgrade.py        v0.2 to v0.3 migration
   bridge.py         Hindsight and Mnemosyne
   claude_code.py    Claude Code memory import and SessionStart hook

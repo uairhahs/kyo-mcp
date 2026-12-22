@@ -244,6 +244,8 @@ def import_memory(
 
     with store.locked(db_path):
         store.refresh(db_path)
+        if not dry_run:
+            store.begin_action("Import Claude Code memory", db_path)
         for memory in parsed:
             existing = db.get_concept_by_id(memory["id"], db_path=db_path)
             if existing:
