@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.13 (2026-12-23)
+
+### Changed
+
+- The history says what changed in commits of edits Kyo found in the files,
+  such as `15 files: 8 updated, 7 retired` with a list, instead of "Edits made
+  outside Kyo". Where another tool carries the notes between devices, every
+  commit had that message.
+- Search lists deprecated concepts after the others that match as well.
+
+### Fixed
+
+- The history ignores file modes. A sync tool that drops the executable flag
+  made unchanged notes look edited.
+
 ## 0.3.12 (2026-12-23)
 
 ### Added

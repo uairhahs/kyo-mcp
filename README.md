@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.12" src="https://img.shields.io/badge/version-0.3.12-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.13" src="https://img.shields.io/badge/version-0.3.13-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -184,8 +184,10 @@ kyo-cli history log
 
 From then on each write is one commit that names it, such as
 `Update Postgres is the store (kyo-3f2a...)`, even when it changes several
-files. Edits made outside Kyo (an editor, a sync tool, another device) are
-committed apart from it, when Kyo next sees them.
+files. Changes Kyo finds in the files (from an editor, a sync tool or another
+device) are committed apart from it, when Kyo next sees them. Their message is
+worked out from the files: `Retire Old plan (kyo-81c0...)` for one, or
+`15 files: 8 updated, 7 retired` with a list.
 
 The repository is `history.git`, beside the database (on Linux in
 `~/.local/share/kyo/`). It is not inside the bundle on purpose: a sync tool
@@ -269,7 +271,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.12
+  by: kyo-mcp/0.3.13
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
