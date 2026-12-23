@@ -18,7 +18,17 @@ import re
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple, TypeGuard
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    TypeGuard,
+)
 from urllib.parse import quote, unquote
 
 import yaml
@@ -56,6 +66,8 @@ _LINKS_BLOCK = re.compile(
     re.DOTALL,
 )
 _FENCED_CODE = re.compile(r"^(```|~~~).*?^\1[^\n]*$", re.DOTALL | re.MULTILINE)
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 # [text](href) or [text](href "title"), but not an image ![alt](src).
 _MARKDOWN_LINK = re.compile(
@@ -261,6 +273,52 @@ def relative_link(target_path: str, from_path: str) -> str:
 
 def link_label(text: str) -> str:
     return re.sub(r"([\[\]\\])", r"\\\1", " ".join(text.split()))
+
+
+class Section(NamedTuple):
+    """A heading and the text under it. `end` is where the next heading of
+    the same or a higher level starts, so it takes in subsections;
+    `own_end` is where the next heading of any level does."""
+
+    heading: str
+    start: int
+    own_end: int
+    end: int
+
+
+def body_sections(body: str) -> Tuple[int, List[Section]]:
+    """The length of a body's intro, and the sections after it. The intro is
+    what comes before the first section, with the opening title: a leading
+    `# Title` that is the only heading of its level holds the whole body, so
+    it is not a section of it. Lines in fenced code are not headings."""
+    found: List[Tuple[int, str, int]] = []  # level, heading, offset
+    fence = ""
+    offset = 0
+    for line in body.splitlines(keepends=True):
+        text = line.rstrip("\r\n")
+        mark = _FENCE.match(text)
+        if fence:
+            if (
+                mark
+                and mark[1][0] == fence[0]
+                and len(mark[1]) >= len(fence)
+                and not mark[2].strip()
+            ):
+                fence = ""
+        elif mark and not (mark[1][0] == "`" and "`" in mark[2]):
+            fence = mark[1]
+        elif heading := _HEADING.match(text):
+            found.append((len(heading[1]), heading[2].strip(), offset))
+        offset += len(line)
+    if found and found[0][0] == 1 and all(level > 1 for level, _, _ in found[1:]):
+        found = found[1:]
+    sections = []
+    for i, (level, heading_text, start) in enumerate(found):
+        later = found[i + 1 :]
+        own_end = later[0][2] if later else len(body)
+        end = next((at for lv, _, at in later if lv <= level), len(body))
+        sections.append(Section(heading_text, start, own_end, end))
+    return (sections[0].start if sections else len(body)), sections
 
 
 def one_line(text: Optional[str]) -> str:

@@ -27,7 +27,9 @@ from kyo_mcp import store, sync
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import (
+    KYO_CONFLICTS_KEY,
     allows_root_fallback,
+    body_sections,
     declared_version,
     one_line,
     suggested_path,
@@ -195,6 +197,10 @@ def _useful_snippet(row: Dict[str, Any]) -> Optional[str]:
     return snippet
 
 
+# Headings named per search result; the rest are in the node itself.
+_MAX_SECTIONS_SHOWN = 4
+
+
 def _is_current(row: Dict[str, Any]) -> bool:
     """Current knowledge (§5.4): not deprecated, and a known status."""
     return is_current_status(row.get("status"))
@@ -290,13 +296,73 @@ async def create_kyo_node(
     )
 
 
+def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
+    """The parts of a node under the `wanted` headings, with what a reader
+    needs to judge them: its state, description, intro, and what is missing."""
+    body = node.get("body_text") or ""
+    intro_end, sections = body_sections(body)
+
+    def key(heading: str) -> str:
+        return " ".join(heading.lstrip("#").split()).casefold()
+
+    keys = {key(w) for w in wanted}
+    unknown = [w for w in wanted if key(w) not in {key(s.heading) for s in sections}]
+    if unknown:
+        have = "; ".join(s.heading for s in sections) or "none, so read it whole"
+        raise ToolError(
+            f"No section named {', '.join(unknown)} in {node['id']}. Sections: {have}"
+        )
+
+    parts, left_out, shown_to = [body[:intro_end]], [], intro_end
+    for s in sections:
+        if s.start < shown_to:
+            continue  # inside a section already shown
+        if key(s.heading) in keys:
+            parts.append(body[s.start : s.end])
+            shown_to = s.end
+        else:
+            left_out.append(s.heading)
+
+    status = node.get("status") or "stable"
+    if node.get("superseded_by"):
+        status += f", superseded by {node['superseded_by']}"
+    lines = [
+        f"**{node.get('title') or node['id']}** ({node['type']}, {status})",
+        f"ID: `{node['id']}` | Trust: {_tier(node)} | "
+        f"Changed: {(node.get('generated') or {}).get('at') or 'unknown'}",
+    ]
+    if freshness(node.get("stale_after")) != "fresh":
+        lines.append(f"Stale: past or malformed stale_after {node['stale_after']}")
+    if (node.get("metadata") or {}).get(KYO_CONFLICTS_KEY):
+        lines.append("Unsettled sync conflicts: read the whole node.")
+    if node.get("description"):
+        lines.append(f"Description: {one_line(node['description'])}")
+    if left_out:
+        lines.append(
+            "PARTIAL: to change this node, use update_kyo_node with old_text and "
+            "new_text, never body. Left out: " + "; ".join(left_out)
+        )
+    return "\n".join(lines) + "\n---\n" + "".join(parts)
+
+
 @kyo_tool(title="Read a node", read_only=True)
 async def get_kyo_node(
-    node_id: str, format: Literal["markdown", "turtle"] = "markdown"
+    node_id: str,
+    format: Literal["markdown", "turtle"] = "markdown",
+    sections: Optional[List[str]] = None,
 ) -> str:
     """Get a node as its OKF concept file, exactly as stored (followed by a
-    summary of its links), or as Turtle RDF."""
+    summary of its links), or as Turtle RDF.
+
+    For a large node, `sections` reads only the parts under those headings
+    (subsections included), with the node's description, state and intro, and
+    names the headings left out. search_knowledge shows which sections of a
+    large node matched; an empty list shows the headings alone."""
     node = _require_node(node_id)
+    if sections is not None:
+        if format != "markdown":
+            raise ToolError("sections only works with the markdown format.")
+        return _partial_node(node, sections)
     concept = OKFConcept.model_validate(node)
 
     if format == "turtle":
@@ -322,6 +388,24 @@ async def get_kyo_node(
     return output
 
 
+def _replace_once(node_id: str, old_text: str, new_text: str) -> str:
+    """A node's body with the one place `old_text` occurs replaced."""
+    body = _require_node(node_id).get("body_text") or ""
+    # Overlapping occurrences count too, which str.count would miss.
+    first = body.find(old_text)
+    if first < 0:
+        raise ToolError(
+            f"old_text isn't in the body of {node_id}; copy it exactly from "
+            "get_kyo_node. Nothing was changed."
+        )
+    if body.find(old_text, first + 1) >= 0:
+        raise ToolError(
+            f"old_text is in the body of {node_id} more than once; include more "
+            "of the text around it. Nothing was changed."
+        )
+    return body[:first] + new_text + body[first + len(old_text) :]
+
+
 @mcp.tool(
     title="Update a node",
     annotations=_annotations("Update a node", destructive=True, idempotent=True),
@@ -340,6 +424,8 @@ async def update_kyo_node(
     sources: Optional[List[Dict[str, Any]]] = None,
     ontology: Optional[Dict[str, Any]] = None,
     conflicts_settled: bool = False,
+    old_text: Optional[str] = None,
+    new_text: Optional[str] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
@@ -347,6 +433,10 @@ async def update_kyo_node(
     empty mapping `{}` for ontology to remove it. To retire a node, set
     status "deprecated" and superseded_by to the id of the node that
     replaces it (OKF §5.4).
+
+    `body` replaces the whole body. To change part of it, pass `old_text`,
+    copied exactly from the body and found in it only once, and `new_text`
+    to put in its place (an empty string deletes it).
 
     Changing the content (title, description, type or body) refreshes the
     `generated` stamp, and a review made before it no longer counts toward
@@ -362,6 +452,14 @@ async def update_kyo_node(
     The node's file keeps its path when its title or type changes; use
     move_kyo_node to move it.
     """
+    if (old_text is None) != (new_text is None):
+        raise ToolError("Pass old_text and new_text together.")
+    if old_text is not None:
+        if body is not None:
+            raise ToolError("Pass either body or old_text and new_text, not both.")
+        if not old_text or old_text == new_text:
+            raise ToolError("old_text must be non-empty and differ from new_text.")
+
     requested = {
         "title": title,
         "description": description,
@@ -394,9 +492,12 @@ async def update_kyo_node(
                 local_changes["superseded_by"] = (
                     _replacement_path(node_id, superseded_by) if superseded_by else None
                 )
-            if not local_changes and body is None and not conflicts_settled:
+            new_body = body
+            if old_text is not None and new_text is not None:
+                new_body = _replace_once(node_id, old_text, new_text)
+            if not local_changes and new_body is None and not conflicts_settled:
                 raise ToolError("Nothing to update: pass at least one field.")
-            if body is not None or {"title", "description", "type"} & set(
+            if new_body is not None or {"title", "description", "type"} & set(
                 local_changes
             ):
                 # §5.2: generated.at is the last meaningful change to the content.
@@ -405,11 +506,11 @@ async def update_kyo_node(
             if current is None:
                 raise ToolError(f"Node {node_id} not found in catalogue.")
             if conflicts_settled:
-                settled = store.settle_conflicts(node_id, local_changes, body)
+                settled = store.settle_conflicts(node_id, local_changes, new_body)
                 assert settled is not None  # it was there a moment ago, locked
                 return settled
             merged = {**current, **local_changes, "id": node_id}
-            return store.save_concept(merged, body, _refresh=False)
+            return store.save_concept(merged, new_body, _refresh=False)
 
     updated = await _blocking(_update)
     output = f"Node {node_id} updated ({updated['title']})"
@@ -666,7 +767,9 @@ async def search_knowledge(
 
     Results show each node's description and, when the query matched in the
     body, a short highlighted match snippet. The answer starts with the total
-    number of matches, before `limit`; partial matches are counted apart."""
+    number of matches, before `limit`; partial matches are counted apart.
+    A large node also shows its size and the sections that matched, which
+    get_kyo_node can read alone (`sections`)."""
     search_term = search_term or query
     matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
@@ -734,6 +837,12 @@ async def search_knowledge(
         snippet = _useful_snippet(r)
         if snippet:
             output += f"Match: {snippet}\n"
+        if r.get("body_chars"):
+            output += f"Size: about {r['body_chars'] // 4} tokens"
+            headings = r["match_sections"][:_MAX_SECTIONS_SHOWN]
+            if headings:
+                output += "; matches in sections: " + "; ".join(headings)
+            output += "\n"
         output += "\n"
 
     return output

@@ -2,6 +2,14 @@
 
 ## 0.3.12 (unreleased)
 
+### Added
+
+- `get_kyo_node` takes `sections`, to read only the parts of a large concept
+  under those headings. `search_knowledge` shows the size of a large concept
+  and the sections that matched.
+- `update_kyo_node` takes `old_text` and `new_text`, to change part of a body
+  without sending, or having read, the rest.
+
 ### Fixed
 
 - Search hid better results behind one weak match: concepts matching only

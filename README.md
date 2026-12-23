@@ -325,16 +325,16 @@ not as successful results containing error text.
 
 **Catalogue**
 
-| Tool                 | What it does                                                                                                     |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`         |
-| `get_kyo_node`       | The node's file as stored, or Turtle RDF                                                                         |
-| `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. Content changes refresh `generated`   |
-| `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it     |
-| `delete_kyo_node`    | Delete a node, its links and its synced memories                                                                 |
-| `search_knowledge`   | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only` |
-| `catalogue_stats`    | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags         |
-| `refresh_okf_bundle` | Re-read the files and report edits, removals, parse errors and non-concepts                                      |
+| Tool                 | What it does                                                                                                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`                                                       |
+| `get_kyo_node`       | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
+| `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
+| `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
+| `delete_kyo_node`    | Delete a node, its links and its synced memories                                                                                                               |
+| `search_knowledge`   | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only`                                               |
+| `catalogue_stats`    | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags                                                       |
+| `refresh_okf_bundle` | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                    |
 
 **Graph**
 

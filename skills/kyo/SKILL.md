@@ -61,7 +61,9 @@ replaced by their successors. Pass `tags=[...]` (with or without a
 `search_term`) to narrow by exact tags, and use `mcp__kyo__catalogue_stats()`
 to see what types and tags are in use.
 
-Then read what matters with `mcp__kyo__get_kyo_node(node_id)`, and follow
+Then read what matters with `mcp__kyo__get_kyo_node(node_id)`. For a large
+concept, search shows its size and the sections that matched: read just those
+with `sections=["Root cause"]`. Follow
 `mcp__kyo__get_node_links(node_id)` to related concepts (or
 `mcp__kyo__get_neighborhood(node_id, depth=2)` for the wider cluster). Treat what you
 find as a lead, not ground truth: check `generated.at`, `stale_after` and
@@ -90,6 +92,8 @@ sources, stale_after, ...)`:
 
 Prefer updating to creating. `mcp__kyo__update_kyo_node(node_id, ...)`
 changes only the fields you pass (including `sources` and `ontology`).
+`body` replaces the whole body; to change part of it, or after reading only
+some sections, pass `old_text` and `new_text` instead.
 Changing the content (title, description, type or body) means a human review
 no longer counts, because the reviewer never read the new text (OKF §5.3);
 tags, status, dates, sources and ontology don't affect that. When something
