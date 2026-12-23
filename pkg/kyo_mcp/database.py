@@ -1,11 +1,13 @@
 import json
 import os
+import re
 import sqlite3
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import platformdirs
+from kyo_mcp.bundle_format import body_sections
 from kyo_mcp.common import freshness
 from kyo_mcp.okf_schema import OKFConcept, trust_tier
 
@@ -643,6 +645,27 @@ def _format_snippet(raw: Optional[str]) -> Optional[str]:
     return collapsed.replace(_SNIPPET_START, "**").replace(_SNIPPET_END, "**")
 
 
+# Bodies longer than this (in characters) are worth reading by section: the
+# search says which sections matched. A shorter one costs no more to read
+# whole than to ask about twice.
+LARGE_BODY = 4000
+_HIGHLIGHTED = re.compile(f"{_SNIPPET_START}(.*?){_SNIPPET_END}", re.DOTALL)
+
+
+def _matching_sections(marked: str) -> List[str]:
+    """Headings of the sections a query matched in, given the body with its
+    matches marked: most distinct words first, then in reading order."""
+    scored = []
+    for section in body_sections(marked)[1]:
+        text = marked[section.start : section.own_end]
+        words = {w.lower() for w in _HIGHLIGHTED.findall(text)}
+        if words:
+            heading = section.heading.replace(_SNIPPET_START, "")
+            scored.append((-len(words), heading.replace(_SNIPPET_END, "")))
+    scored.sort(key=lambda s: s[0])
+    return list(dict.fromkeys(heading for _, heading in scored))
+
+
 _METADATA_COLUMNS = (
     "c.id, c.type, c.title, c.description, c.resource, c.status, "
     "c.tags, c.metadata, c.updated_at"
@@ -658,6 +681,7 @@ def query_catalog(
     status: Optional[str] = None,
     include_snippets: bool = False,
     include_body: bool = True,
+    include_partial: bool = False,
 ) -> List[Dict[str, Any]]:
     """List concepts, optionally filtered by type, tags, status, and a search
     over title, description, tags, and body, ranked by weighted BM25
@@ -670,9 +694,16 @@ def query_catalog(
     When `tags` is given, every listed tag must be present on the concept.
     When `include_snippets` is True and `search_term` is non-empty, each
     returned dict also carries `match_snippet` (a short highlighted excerpt
-    when the query matched in `body_text`, else None). Pass
+    when the query matched in `body_text`, else None), and, if its body is
+    longer than LARGE_BODY, `body_chars` and `match_sections` (the headings
+    it matched under). Pass
     `include_body=False` when callers only need metadata, avoiding reading
-    large `body_text` columns from SQLite."""
+    large `body_text` columns from SQLite.
+
+    With `include_partial`, concepts matching only some of the terms follow
+    those matching all of them, and every dict carries `partial_match`. A
+    caller that filters the rows further needs this: filtering can remove
+    every full match. first_matches then picks what to show."""
     connection = get_connection(db_path)
     terms = _fts_terms(search_term) if search_term else []
     required_tags = [t for t in dict.fromkeys(tags or []) if t]
@@ -683,7 +714,9 @@ def query_catalog(
         if fts:
             snippet_col = (
                 ", snippet(knowledge_fts, 3, char(1), char(2), '...', 24) "
-                "AS _match_snippet"
+                "AS _match_snippet, length(c.body_text) AS _body_chars, "
+                f"CASE WHEN length(c.body_text) > {LARGE_BODY} THEN "
+                "highlight(knowledge_fts, 3, char(1), char(2)) END AS _marked_body"
                 if include_snippets
                 else ""
             )
@@ -718,8 +751,12 @@ def query_catalog(
         return connection.execute(sql, params).fetchall()
 
     rows = run(_fts_match(terms, match_all=True)) if terms else run("")
-    if not rows and len(terms) > 1:
-        rows = run(_fts_match(terms, match_all=False))
+    full_ids = {row["id"] for row in rows}
+    if len(terms) > 1 and (include_partial or not rows):
+        some = run(_fts_match(terms, match_all=False))
+        rows += [row for row in some if row["id"] not in full_ids]
+        if limit:
+            rows = rows[:limit]
 
     results: List[Dict[str, Any]] = []
     for row in rows:
@@ -727,8 +764,35 @@ def query_catalog(
         if include_snippets:
             raw_snippet = item.pop("_match_snippet", None)
             item["match_snippet"] = _format_snippet(raw_snippet)
+            body_chars = item.pop("_body_chars", None)
+            marked = item.pop("_marked_body", None)
+            if marked:
+                item["body_chars"] = body_chars
+                item["match_sections"] = _matching_sections(marked)
+        if include_partial:
+            item["partial_match"] = bool(terms) and item["id"] not in full_ids
         results.append(item)
     return results
+
+
+# When something matches every term, partial matches only fill a short list
+# up to this many: enough to show a better match that lacks one word,
+# without padding every search to its limit.
+_PARTIAL_FILL = 5
+
+
+def first_matches(
+    rows: List[Dict[str, Any]], limit: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    """The rows of query_catalog(include_partial=True) to show: full matches
+    up to `limit`, then partial ones while there are fewer than
+    _PARTIAL_FILL. With no full match, partial ones up to `limit`."""
+    full = [r for r in rows if not r.get("partial_match")]
+    if not full:
+        return rows[:limit]
+    partial = [r for r in rows if r.get("partial_match")]
+    room = max(0, _PARTIAL_FILL - len(full))
+    return (full + partial[:room])[:limit]
 
 
 def catalogue_stats(
