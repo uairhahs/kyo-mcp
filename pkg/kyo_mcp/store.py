@@ -213,7 +213,7 @@ def history_repository(db_path: Optional[Path] = None) -> Path:
     return path.expanduser().resolve().parent / history.REPOSITORY
 
 
-def _commit(message: str, db_path: Optional[Path]) -> None:
+def _commit(message: Optional[str], db_path: Optional[Path]) -> None:
     if history.commit(history_repository(db_path), bundle_dir(db_path), message):
         for listener in on_commit:
             listener()
@@ -237,7 +237,7 @@ def begin_action(message: str, db_path: Optional[Path] = None) -> None:
 
 
 def _record_outside_edits(db_path: Optional[Path]) -> None:
-    _commit(history.OUTSIDE_EDITS, db_path)
+    _commit(None, db_path)  # described from the files
 
 
 # --- Files -------------------------------------------------------------------

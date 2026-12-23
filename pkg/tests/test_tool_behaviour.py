@@ -259,3 +259,18 @@ class TestPartialMatches:
         )
         (line,) = [x for x in out.splitlines() if "New manual" in x]
         assert line.endswith("[partial match]")
+
+    async def test_deprecated_nodes_come_last_in_each_group(self):
+        for status in ("deprecated", "stable"):
+            for title in ("Widget calibration", "Widget"):
+                await create_kyo_node(title=title, description="x", status=status)
+        rows = query_catalog(search_term="widget calibration", include_partial=True)
+        assert [(r["partial_match"], r["status"]) for r in rows] == [
+            (False, "stable"),
+            (False, "deprecated"),
+            (True, "stable"),
+            (True, "deprecated"),
+        ]
+        # Kept within a limit applied in SQL too.
+        (row,) = query_catalog(search_term="widget calibration", limit=1)
+        assert row["status"] == "stable"

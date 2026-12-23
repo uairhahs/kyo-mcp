@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 from kyo_mcp import history, store
@@ -22,6 +23,19 @@ def commits():
 
 def messages():
     return [c["message"] for c in commits()]
+
+
+def body(skip=1):
+    """A commit message's lines below its subject, `skip` commits back."""
+    text = history.run(
+        store.history_repository(),
+        store.bundle_dir(),
+        "log",
+        f"--skip={skip}",
+        "--max-count=1",
+        "--format=%b",
+    )
+    return text.decode().strip().split("\n")
 
 
 @pytest.fixture
@@ -82,13 +96,19 @@ def test_outside_edits_get_their_own_commit(repo):
     file.write_text(file.read_text() + "By hand.\n")
     (store.bundle_dir() / "notes.txt").write_text("not a concept\n")
     add("kyo-b", "B")
-    assert messages()[:2] == ["Create B (kyo-b)", history.OUTSIDE_EDITS]
+    assert messages()[:2] == ["Create B (kyo-b)", "2 files: 1 created, 1 updated"]
+    assert body() == [
+        "Found in the files: from another device, a sync tool or an editor.",
+        "",
+        "- Create notes.txt",
+        "- Update A (kyo-a)",
+    ]
     assert commits()[0]["files"] == ["t/b.md"]
 
     # A read finds them too, without waiting for a write.
     file.write_text(file.read_text() + "Again.\n")
     store.refresh()
-    assert messages()[0] == history.OUTSIDE_EDITS
+    assert messages()[0] == "Update A (kyo-a)"
     count = len(messages())
     store.refresh()
     assert len(messages()) == count
@@ -111,7 +131,8 @@ def test_a_failed_action_is_not_committed_as_done(repo, monkeypatch):
     monkeypatch.setattr(store, "write_file", real)
     assert not [m for m in messages() if m.startswith("Move")]
     add("kyo-c", "C")  # the lock is clean, and what was left is kept apart
-    assert messages()[:2] == ["Create C (kyo-c)", history.OUTSIDE_EDITS]
+    assert messages()[0] == "Create C (kyo-c)"
+    assert body()[0].startswith("Found in the files")
 
 
 def test_a_git_failure_never_fails_the_write(repo, caplog):
@@ -120,7 +141,65 @@ def test_a_git_failure_never_fails_the_write(repo, caplog):
     assert "saved but not committed" in caplog.text
     (repo / "index.lock").unlink()
     add("kyo-b", "B")
-    assert messages()[:2] == ["Create B (kyo-b)", history.OUTSIDE_EDITS]
+    assert messages()[:2] == ["Create B (kyo-b)", "Create A (kyo-a)"]
+
+
+def test_found_changes_are_named(repo):
+    for name in "abcd":
+        add(f"kyo-{name}", name.upper(), body=f"Text of {name}.\n")
+    root = store.bundle_dir()
+    a, b, c, d = (root / "t" / f"{name}.md" for name in "abcd")
+    a.write_text(a.read_text().replace("status: stable", "status: deprecated"))
+    b.write_text(b.read_text() + "More.\n")
+    (root / "x").mkdir()
+    c.rename(root / "x" / "c é.md")
+    d.unlink()
+    (root / "t" / "e.md").write_text("---\ntitle: [broken\n---\n")
+    store.refresh()
+    assert (
+        messages()[0] == "5 files: 1 created, 1 updated, 1 retired, 1 moved, 1 deleted"
+    )
+    assert body(0)[2:] == [
+        "- Create t/e.md",
+        "- Update B (kyo-b)",
+        "- Retire A (kyo-a)",
+        "- Move C (kyo-c) from t/c.md to x/c é.md",
+        "- Delete D (kyo-d)",
+    ]
+
+
+def test_a_long_list_of_found_changes_is_cut(repo):
+    for i in range(60):
+        (store.bundle_dir() / f"{i:02}.txt").write_text(str(i))
+    history.commit_changes(repo, store.bundle_dir())
+    assert messages()[0] == "60 files: 60 created"
+    assert body(0)[-1] == "- and 10 more" and len(body(0)) == 53
+
+
+def test_changes_that_cant_be_described_are_still_committed(repo, monkeypatch):
+    def fail(*args):
+        raise ValueError("no")
+
+    monkeypatch.setattr(history, "_describe", fail)
+    (store.bundle_dir() / "a.txt").write_text("a")
+    assert history.commit_changes(repo, store.bundle_dir())
+    assert messages()[0] == history.FOUND_CHANGES
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no executable flag")
+def test_a_changed_file_mode_is_not_an_edit(repo):
+    add("kyo-a", "A")
+    file = store.concept_file("t/a")
+    file.chmod(file.stat().st_mode ^ 0o111)
+    # A history from before Kyo set this has git's default.
+    for setting in ("false", "true"):
+        subprocess.run(
+            ["git", f"--git-dir={repo}", "config", "core.fileMode", setting], check=True
+        )
+        assert not history.commit_changes(repo, store.bundle_dir())
+    history.init(repo, store.bundle_dir())
+    plain = ["git", f"--git-dir={repo}", "status", "--porcelain"]
+    assert subprocess.run(plain, capture_output=True, check=True).stdout == b""
 
 
 def test_ignores_the_users_git_setup(repo, tmp_path, monkeypatch):

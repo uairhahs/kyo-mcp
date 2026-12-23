@@ -184,8 +184,10 @@ kyo-cli history log
 
 From then on each write is one commit that names it, such as
 `Update Postgres is the store (kyo-3f2a...)`, even when it changes several
-files. Edits made outside Kyo (an editor, a sync tool, another device) are
-committed apart from it, when Kyo next sees them.
+files. Changes Kyo finds in the files (from an editor, a sync tool or another
+device) are committed apart from it, when Kyo next sees them. Their message is
+worked out from the files: `Retire Old plan (kyo-81c0...)` for one, or
+`15 files: 8 updated, 7 retired` with a list.
 
 The repository is `history.git`, beside the database (on Linux in
 `~/.local/share/kyo/`). It is not inside the bundle on purpose: a sync tool

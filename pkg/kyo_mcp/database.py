@@ -689,7 +689,8 @@ def query_catalog(
     (as a prefix) is tried first; if that finds nothing and the query has more
     than one word, it's retried requiring only one term to match, so a
     natural-language query still surfaces the closest results instead of
-    coming back empty. An empty search_term lists concepts newest first.
+    coming back empty. Deprecated concepts come after the others that match as
+    well. An empty search_term lists concepts newest first.
 
     When `tags` is given, every listed tag must be present on the concept.
     When `include_snippets` is True and `search_term` is non-empty, each
@@ -741,7 +742,8 @@ def query_catalog(
             )
             params.append(tag)
         sql += (
-            f" ORDER BY bm25(knowledge_fts, {_FTS_BM25_WEIGHTS})"
+            " ORDER BY c.status IS 'deprecated', "
+            f"bm25(knowledge_fts, {_FTS_BM25_WEIGHTS})"
             if fts
             else " ORDER BY c.updated_at DESC, c.id"
         )

@@ -278,7 +278,7 @@ def _commit_local(repo: _Repo) -> Optional[str]:
         store.refresh(repo.db_path)
     except store.MassRemovalError as e:
         raise SyncBlocked(str(e)) from e
-    history.commit_changes(repo.path, repo.bundle, history.OUTSIDE_EDITS)
+    history.commit_changes(repo.path, repo.bundle)
     return repo.commit_id("HEAD")
 
 

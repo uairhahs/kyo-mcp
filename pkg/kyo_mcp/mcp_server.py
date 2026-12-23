@@ -746,7 +746,7 @@ async def search_knowledge(
     ranked by weighted BM25 relevance (title > description > tags > body).
     Nodes matching every word (as a prefix) come first. If there are only a
     few, or none, the closest nodes matching some of the words follow, marked
-    "partial match". An empty
+    "partial match". Deprecated nodes come last in each group. An empty
     search_term lists the most recently updated nodes matching the filters.
     `query` is another name for `search_term`; `search_term` wins if both
     are given.
