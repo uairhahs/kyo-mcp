@@ -18,6 +18,7 @@ from kyo_mcp.mcp_server import (
     create_kyo_node,
     find_path,
     link_kyo_nodes,
+    search_knowledge,
     sync_all_to_memory_systems,
     update_kyo_node,
 )
@@ -204,3 +205,57 @@ async def test_sync_all_tool_reports_orphans_on_verify(ids, line):
     with _sync(stats):
         assert line in await sync_all_to_memory_systems(verify=True)
         assert "owned by no node" not in await sync_all_to_memory_systems()
+
+
+class TestPartialMatches:
+    """Concepts matching only some of the words, next to full matches."""
+
+    async def _nodes(self):
+        await create_kyo_node(
+            title="Shopping list", description="widget, tea, calibration weights"
+        )
+        await create_kyo_node(
+            title="Calibration guide", description="How to do it", tags=["guide"]
+        )
+
+    async def test_follow_a_full_match(self):
+        await self._nodes()
+        out = await search_knowledge(search_term="widget calibration")
+        assert "Found 1 result(s)" in out and "and 1 matching only some" in out
+        assert out.index("Shopping list") < out.index("Calibration guide")
+        assert out.count("[partial match]") == 1
+
+    async def test_survive_filters_that_remove_every_full_match(self):
+        await self._nodes()
+        (guide,) = query_catalog(tags=["guide"])
+        store.save_concept(
+            {
+                **guide,
+                "verified": [{"by": "human:a", "at": "2099-01-01T00:00:00+00:00"}],
+            }
+        )
+        out = await search_knowledge(
+            search_term="widget calibration", verified_only=True
+        )
+        assert "Calibration guide" in out and "Shopping list" not in out
+
+    async def test_only_fill_a_short_list(self):
+        await self._nodes()
+        for i in range(8):
+            await create_kyo_node(title=f"Widget {i}", description="x")
+        out = await search_knowledge(search_term="widget calibration", limit=20)
+        assert "showing 5" in out
+        out = await search_knowledge(search_term="widget calibration", limit=2)
+        assert "showing 2" in out
+
+    async def test_a_successor_keeps_the_mark(self):
+        await self._nodes()
+        (guide,) = query_catalog(tags=["guide"])
+        await create_kyo_node(title="New manual", description="Replaces it")
+        (new,) = query_catalog(search_term="manual")
+        await update_kyo_node(guide["id"], status="deprecated", superseded_by=new["id"])
+        out = await search_knowledge(
+            search_term="widget calibration", current_only=True
+        )
+        (line,) = [x for x in out.splitlines() if "New manual" in x]
+        assert line.endswith("[partial match]")

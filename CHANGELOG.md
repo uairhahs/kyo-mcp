@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.12 (unreleased)
+
+### Fixed
+
+- Search hid better results behind one weak match: concepts matching only
+  some of the words were looked for only when none matched them all. A short
+  list is now filled up to five with them, marked as partial matches.
+- Search found nothing when `verified_only`, `trust_tier`, `stale_only` or
+  `current_only` removed every concept matching all the words, even if others
+  matched some of them.
+
 ## 0.3.11 (2026-12-22)
 
 ### Added

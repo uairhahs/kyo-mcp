@@ -64,6 +64,7 @@ from kyo_mcp import store
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
+    first_matches,
     get_concept_by_id,
     get_links,
     query_catalog,
@@ -108,12 +109,15 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         tags=args.tag,
         status=args.status,
         include_snippets=bool(query.strip()),
+        include_partial=True,
     )
     if args.current_only:
         by_path = {r["bundle_path"]: r for r in query_catalog() if r.get("bundle_path")}
         current = []
         for row in results:
             final = store.resolve_superseded(row, by_path)
+            if final is not row:
+                final = {**final, "partial_match": row["partial_match"]}
             if is_current_status(final.get("status")) and all(
                 final["id"] != r["id"] for r in current
             ):
@@ -135,9 +139,7 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         ]
     if args.stale_only:
         results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
-    if args.limit and args.limit > 0:
-        results = results[: args.limit]
-    return results
+    return first_matches(results, args.limit if args.limit > 0 else None)
 
 
 def cmd_stats(args: argparse.Namespace) -> Any:

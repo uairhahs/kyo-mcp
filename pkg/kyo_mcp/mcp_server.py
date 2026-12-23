@@ -36,6 +36,7 @@ from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
+    first_matches,
     get_concept_by_id,
     get_links,
     get_pending_deletion,
@@ -642,9 +643,9 @@ async def search_knowledge(
 ) -> str:
     """Full-text search across node titles, descriptions, tags, and bodies,
     ranked by weighted BM25 relevance (title > description > tags > body).
-    Tries an exact match first (every word, as a prefix); a multi-word query
-    that matches nothing falls back to any word matching, so a
-    natural-language query still surfaces the closest results. An empty
+    Nodes matching every word (as a prefix) come first. If there are only a
+    few, or none, the closest nodes matching some of the words follow, marked
+    "partial match". An empty
     search_term lists the most recently updated nodes matching the filters.
     `query` is another name for `search_term`; `search_term` wins if both
     are given.
@@ -665,7 +666,7 @@ async def search_knowledge(
 
     Results show each node's description and, when the query matched in the
     body, a short highlighted match snippet. The answer starts with the total
-    number of matches, before `limit`."""
+    number of matches, before `limit`; partial matches are counted apart."""
     search_term = search_term or query
     matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
@@ -674,6 +675,7 @@ async def search_knowledge(
         status=status,
         include_snippets=bool(search_term.strip()),
         include_body=False,
+        include_partial=True,
     )
     note = ""
     if current_only:
@@ -687,7 +689,9 @@ async def search_knowledge(
         replaced = 0
         for row in matches:
             final = _superseded(row, by_path, root_fallback=fallback)
-            replaced += final is not row
+            if final is not row:
+                replaced += 1
+                final = {**final, "partial_match": row["partial_match"]}
             if _is_current(final) and all(final["id"] != r["id"] for r in current):
                 current.append(final)
         matches = current
@@ -700,10 +704,13 @@ async def search_knowledge(
     if stale_only:
         matches = [r for r in matches if freshness(r.get("stale_after")) != "fresh"]
 
-    results = matches[: max(1, limit)]
+    results = first_matches(matches, max(1, limit))
+    partial = sum(r["partial_match"] for r in matches)
+    if partial:
+        note = f", and {partial} matching only some of the words{note}"
 
     output = (
-        f'Found {len(matches)} result(s) for: "{search_term}"{note}; '
+        f'Found {len(matches) - partial} result(s) for: "{search_term}"{note}; '
         f"showing {len(results)}\n---\n"
     )
     for r in results:
@@ -717,7 +724,8 @@ async def search_knowledge(
         if row_status == "deprecated" and r.get("superseded_by"):
             row_status += f", superseded by {r['superseded_by']}"
         output += (
-            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {row_status})\n"
+            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {row_status})"
+            f"{' [partial match]' if r['partial_match'] else ''}\n"
             f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
         )
         description = _preview_description(r.get("description"))
