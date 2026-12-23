@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.13 (unreleased)
+## 0.3.13 (2026-12-23)
 
 ### Changed
 
