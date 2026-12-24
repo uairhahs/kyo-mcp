@@ -24,6 +24,8 @@ def diagnose() -> dict[str, Any]:
     def fault(code: str, action: str) -> None:
         problems.append({"code": code, "next": action})
 
+    if store.move_journal().exists():
+        fault("pending_move", "Run kyo-cli refresh to resume the interrupted move.")
     record = store._root_record(None)
     if record.exists():
         try:

@@ -278,7 +278,7 @@ def _commit_local(repo: _Repo) -> Optional[str]:
     """Commit what changed here, and return the history's latest commit."""
     try:
         store.refresh(repo.db_path)
-    except store.MassRemovalError as e:
+    except (store.MassRemovalError, store.InterruptedMove) as e:
         raise SyncBlocked(str(e)) from e
     history.commit_changes(repo.path, repo.bundle)
     return repo.commit_id("HEAD")
