@@ -622,6 +622,7 @@ class TestRun:
             )
             thread.start()
             running.append((thread, stopped))
+            return thread
 
         yield start
         for thread, stopped in running:
@@ -680,10 +681,22 @@ class TestRun:
         b.sync()
         self.until(lambda: b"From b." in a.files()["t/kyo-1.md"])
 
-    def test_it_ends_when_sync_is_stopped(self, pair, run):
+    def test_it_ends_when_sync_is_stopped(self, pair, run, monkeypatch):
         a, _ = pair
-        run(a)
+        ready = sync.threading.Event()
+        original = sync.sync_now
+
+        def initial_sync(db_path):
+            result = original(db_path)
+            ready.set()
+            return result
+
+        monkeypatch.setattr(sync, "sync_now", initial_sync)
+        thread = run(a)
+        assert ready.wait(20)
         sync.stop(a.db)
+        thread.join(20)
+        assert not thread.is_alive()
 
     def test_it_needs_setup(self, new):
         with pytest.raises(sync.SyncError, match="not set up"):
