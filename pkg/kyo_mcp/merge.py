@@ -36,9 +36,9 @@ from kyo_mcp.bundle_format import (
     LEGACY_LINKS_KEY,
     RESERVED_FILENAMES,
     allows_root_fallback,
+    available_id,
     declared_version_in,
     is_valid_kyo_id,
-    available_id,
     path_derived_id,
     resolve_link,
     rewrite_body_links,
@@ -131,7 +131,9 @@ def _read(files: Files, base: Optional[_Side] = None) -> _Side:
         if not is_valid_kyo_id(node_id) or owner[node_id] != path:
             node_id = available_id(path, reserved)
             reserved.add(node_id)
-            if concept.id or node_id != path_derived_id(path):  # a copy: give it an id of its own
+            if concept.id or node_id != path_derived_id(
+                path
+            ):  # a copy: give it an id of its own
                 concept, data = concept.model_copy(update={"id": node_id}), b""
         links = concept.metadata.pop(KYO_LINKS_KEY, None)
         legacy = concept.metadata.pop(LEGACY_LINKS_KEY, None)

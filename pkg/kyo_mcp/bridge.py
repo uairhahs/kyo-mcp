@@ -1327,9 +1327,9 @@ class BridgeLayer:
                             "error": sink[-1] if sink else "Hindsight sync failed",
                         }
 
-                    async def mnemosyne_all() -> List[
-                        tuple[bool, Optional[Dict[str, str]]]
-                    ]:
+                    async def mnemosyne_all() -> (
+                        List[tuple[bool, Optional[Dict[str, str]]]]
+                    ):
                         if not mnemosyne:
                             return []
                         out = []

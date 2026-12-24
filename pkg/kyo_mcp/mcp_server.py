@@ -16,11 +16,11 @@ NetworkX view on demand.
 """
 
 import asyncio
-from contextvars import ContextVar
 import functools
 import ipaddress
 import itertools
 import logging
+from contextvars import ContextVar
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
@@ -30,10 +30,10 @@ from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_b
 from kyo_mcp.bundle_format import (
     KYO_CONFLICTS_KEY,
     allows_root_fallback,
-    select_sections,
-    replace_once,
     declared_version,
     one_line,
+    replace_once,
+    select_sections,
     suggested_path,
 )
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
