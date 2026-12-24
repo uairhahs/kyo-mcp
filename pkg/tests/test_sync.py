@@ -800,3 +800,41 @@ def test_restore_deleted_note_on_another_device(pair):
     b.sync()
     a.sync()
     assert a.body("kyo-0") == original
+
+
+def test_preview_isolated_and_checks_remote(pair):
+    a, b = pair
+    store.move_concept("kyo-0", "moved/note", db_path=b.db)
+    b.add("extra")
+    b.sync()
+    a.edit("kyo-1", "Local edit")
+    files = a.files()
+    refs = a.git("show-ref")
+    index = a.db.read_bytes()
+    other = b.git("ls-remote", sync.REMOTE)
+    preview = sync.preview(a.db)
+    assert preview["local"]["moved"]["kyo-0"][1] == "moved/note"
+    assert preview["local"]["added"] == ["extra"]
+    assert preview["remote"]["edited"] == ["kyo-1"]
+    assert files == a.files() and refs == a.git("show-ref")
+    assert index == a.db.read_bytes()
+    assert other == b.git("ls-remote", sync.REMOTE)
+    b.add("later")
+    b.sync()
+    with pytest.raises(sync.SyncBlocked, match="Preview again"):
+        a.sync(expected=preview["preview"])
+    assert files == a.files()
+    a.sync(expected=sync.preview(a.db)["preview"])
+    assert a.body("later")
+
+
+def test_preview_join_does_not_initialize(new, remote):
+    a, b = new("a"), new("b")
+    a.add("one")
+    sync.setup(remote, "first", a.db)
+    result = sync.preview(b.db, url=remote)
+    assert result["local"]["added"] == ["one"]
+    assert not b.bundle.exists() and not b.db.exists()
+    assert not store.history_repository(b.db).exists()
+    sync.join(remote, "second", b.db, expected=result["preview"])
+    assert b.body("one")
