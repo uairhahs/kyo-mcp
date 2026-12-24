@@ -331,6 +331,7 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
         status += f", superseded by {node['superseded_by']}"
     lines = [
         f"**{node.get('title') or node['id']}** ({node['type']}, {status})",
+        f"Revision: {node['file_stamp']['sha256']}",
         f"ID: `{node['id']}` | Trust: {_tier(node)} | "
         f"Changed: {(node.get('generated') or {}).get('at') or 'unknown'}",
     ]
@@ -383,6 +384,7 @@ async def get_kyo_node(
         node.get("body_text") or ""
     )
     output += f"\n<!-- file: {store.concept_file(node['bundle_path'])} -->\n"
+    output += f"<!-- Revision: {node['file_stamp']['sha256']} -->\n"
     links = get_links(node_id)
     if links:
         output += "\n## Links\n\n"
@@ -429,6 +431,7 @@ async def update_kyo_node(
     conflicts_settled: bool = False,
     old_text: Optional[str] = None,
     new_text: Optional[str] = None,
+    expected_revision: Optional[str] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
@@ -437,6 +440,7 @@ async def update_kyo_node(
     status "deprecated" and superseded_by to the id of the node that
     replaces it (OKF §5.4).
 
+    Pass `expected_revision` from get_kyo_node to reject concurrent edits.
     `body` replaces the whole body. To change part of it, pass `old_text`,
     copied exactly from the body and found in it only once, and `new_text`
     to put in its place (an empty string deletes it).
@@ -489,7 +493,10 @@ async def update_kyo_node(
     def _update() -> Dict[str, Any]:
         with store.locked():
             store.refresh()
-            _require_node(node_id)
+            try:
+                store.check_revision(_require_node(node_id), expected_revision)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             local_changes = dict(changes)
             if superseded_by is not None:
                 local_changes["superseded_by"] = (
@@ -509,7 +516,12 @@ async def update_kyo_node(
             if current is None:
                 raise ToolError(f"Node {node_id} not found in catalogue.")
             if conflicts_settled:
-                settled = store.settle_conflicts(node_id, local_changes, new_body)
+                settled = store.settle_conflicts(
+                    node_id,
+                    local_changes,
+                    new_body,
+                    expected_revision=current["file_stamp"]["sha256"],
+                )
                 assert settled is not None  # it was there a moment ago, locked
                 return settled
             merged = {**current, **local_changes, "id": node_id}

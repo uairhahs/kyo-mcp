@@ -902,6 +902,14 @@ def _index_written_file(
 # --- Writes: change a file, then re-index it ---------------------------------
 
 
+def check_revision(row: Dict[str, Any], expected: Optional[str]) -> None:
+    actual = (row.get("file_stamp") or {}).get("sha256")
+    if expected is not None and expected != actual:
+        raise ValueError(
+            f"Revision conflict for {row['id']}. Read the node again before retrying."
+        )
+
+
 def _check_file(row: Dict[str, Any], db_path: Optional[Path]) -> None:
     stamp = row.get("file_stamp")
     if stamp:
@@ -1235,6 +1243,8 @@ def update_concept(
     changes: Dict[str, Any],
     body: Optional[str] = None,
     db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Apply a partial update. Returns the updated concept, or None if it
     doesn't exist. No changes and no body just marks it recently used."""
@@ -1243,6 +1253,7 @@ def update_concept(
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
             return None
+        check_revision(current, expected_revision)
         if not changes and body is None:
             db.touch_concept(concept_id, db_path=db_path)
             return db.get_concept_by_id(concept_id, db_path=db_path)
@@ -1255,6 +1266,8 @@ def settle_conflicts(
     changes: Optional[Dict[str, Any]] = None,
     body: Optional[str] = None,
     db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """update_concept, also removing what a sync merge left to settle."""
     with locked(db_path):
@@ -1262,6 +1275,7 @@ def settle_conflicts(
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
             return None
+        check_revision(current, expected_revision)
         metadata = dict(current.get("metadata") or {})
         metadata.pop(KYO_CONFLICTS_KEY, None)
         merged = {**current, **(changes or {}), "metadata": metadata, "id": concept_id}

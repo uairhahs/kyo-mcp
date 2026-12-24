@@ -145,3 +145,14 @@ async def test_a_bad_partial_change_changes_nothing(args, message):
         await update_kyo_node(node, title="New", **args)
     after = get_concept_by_id(node)
     assert after["body_text"] == BODY and after["title"] == "Backups"
+
+
+async def test_stale_revision_rejects_overwrite():
+    node = await make()
+    revision = get_concept_by_id(node)["file_stamp"]["sha256"]
+    for sections in (None, ["Fix"]):
+        assert revision in await get_kyo_node(node, sections=sections)
+    await update_kyo_node(node, tags=["first"], expected_revision=revision)
+    with pytest.raises(ToolError, match="Revision conflict"):
+        await update_kyo_node(node, body="second", expected_revision=revision)
+    assert get_concept_by_id(node)["body_text"] == BODY

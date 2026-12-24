@@ -400,6 +400,11 @@ And offers three prompts, ready-made tasks a person can pick:
 
 ## Command line
 
+For concurrent editing, pass the revision from a Markdown or section read as
+`expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`
+from `get_concept` and `update_concept --expected-revision`. A changed file
+causes a conflict. Read it again before retrying.
+
 `kyo-cli` works on the same catalogue, prints JSON, and exits 1 with a JSON
 error on failure. It starts fast enough to call from scripts and agent
 harnesses.
@@ -412,7 +417,7 @@ get_concept <id>
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
                [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                [--resource-uri URI]
-update_concept <id> [--title T] [--summary D] [--content TEXT] [--type T]
+update_concept <id> [--expected-revision REV] [--title T] [--summary D] [--content TEXT] [--type T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
 create_link <source> <target> <relation>

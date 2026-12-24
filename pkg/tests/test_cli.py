@@ -351,3 +351,13 @@ async def test_create_update_links_path_and_trust_status(capsys):
 
     code, _, err = await run_cli(capsys, "unlink_concepts", a_id, b_id)
     assert code == 1 and "No matching link" in err["error"]
+
+
+async def test_guarded_cli_edit(capsys):
+    _, created, _ = await run_cli(capsys, "create_concept", "Guard", "Test")
+    node = created["concept_id"]
+    _, row, _ = await run_cli(capsys, "get_concept", node)
+    args = ("update_concept", node, "--expected-revision", row["revision"])
+    assert (await run_cli(capsys, *args, "--tag", "added"))[0] == 0
+    code, _, err = await run_cli(capsys, *args, "--content", "lost")
+    assert code == 1 and "Revision conflict" in err["error"]
