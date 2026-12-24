@@ -353,17 +353,22 @@ class TestBulkEfficiency:
         """An unchanged concept must not pay the ~0.6s mnemosyne import."""
         import sys
 
-        from kyo_mcp.bridge import _content_hash
-        from kyo_mcp.database import create_concept, set_sync_hash
+        from kyo_mcp.database import create_concept
 
         create_concept(
             {"id": "same", "type": "concept", "title": "T", "description": "D"}
         )
-        set_sync_hash("same", "mnemosyne", _content_hash("T: D"))
+        fake = _fake_mnemosyne(monkeypatch)
+        concept = OKFConcept(id="same", type="concept", title="T", description="D")
+        for tags, kind in [([], "concept"), (["tag"], "concept"), (["tag"], "lesson")]:
+            concept.tags = tags
+            concept.type = kind
+            for _ in range(2):
+                assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+        assert fake.remember.call_count == 3
         # Makes any `import mnemosyne` raise ImportError.
         monkeypatch.setitem(sys.modules, "mnemosyne", None)
 
-        concept = OKFConcept(id="same", type="concept", title="T", description="D")
         assert await BridgeLayer().sync_concept_to_mnemosyne(concept) is True
 
 
