@@ -612,13 +612,11 @@ def _deserialize_concept(row: sqlite3.Row) -> Dict[str, Any]:
 # strict AND match only has to cover the words that actually carry
 # meaning; _fts_terms below still falls back further, to an OR match,
 # when even that comes up empty.
-_STOPWORDS = frozenset(
-    """
+_STOPWORDS = frozenset("""
     a an the is are was were be been being do does did what which who
     whom this that these those of in on at to for and or but with about
     from as it its we you i me my our us
-    """.split()
-)
+    """.split())
 
 
 def _fts_terms(search_term: str) -> List[str]:
