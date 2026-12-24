@@ -157,6 +157,7 @@ def cmd_get_concept(args: argparse.Namespace) -> Any:
     concept = get_concept_by_id(args.concept_id)
     if not concept:
         raise CommandError(f"Concept {args.concept_id} not found")
+    concept["revision"] = concept["file_stamp"]["sha256"]
     return concept
 
 
@@ -223,8 +224,16 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:
     """Apply a partial update to an existing concept."""
-    if not get_concept_by_id(args.concept_id):
+    with store.locked():
+        store.refresh()
+        current = get_concept_by_id(args.concept_id)
+        if current:
+            store.check_revision(current, args.expected_revision)
+            return _apply_update(args, current)
         raise CommandError(f"Concept {args.concept_id} not found")
+
+
+def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
     changes: dict[str, Any] = {}
     if args.title is not None:
         changes["title"] = args.title
@@ -257,7 +266,12 @@ def cmd_update_concept(args: argparse.Namespace) -> Any:
     if args.content is not None or {"title", "description", "type"} & set(changes):
         changes["generated"] = {"by": GENERATOR, "at": now_iso()}
     save = store.settle_conflicts if args.conflicts_settled else store.update_concept
-    updated = save(args.concept_id, changes, body=args.content)
+    updated = save(
+        args.concept_id,
+        changes,
+        body=args.content,
+        expected_revision=current["file_stamp"]["sha256"],
+    )
     if updated is None:
         raise CommandError(f"Concept {args.concept_id} not found")
     return {
@@ -860,6 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("concept_id")
     p.add_argument("--title", default=None)
     p.add_argument("--summary", "--description", dest="summary", default=None)
+    p.add_argument("--expected-revision", help="Require this file revision")
     p.add_argument("--content", "--body", dest="content", default=None)
     p.add_argument("--type", default=None)
     p.add_argument("--tag", action="append", default=None, help="Replace tags")
