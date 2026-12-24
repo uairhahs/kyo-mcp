@@ -42,9 +42,9 @@ repetition.
   and rebuilt from them. Edit a concept in your editor and the next tool
   call sees it. Nothing Kyo knows lives only in its database.
 - **Trust you can check.** Every concept records who generated it and
-  when. A review counts only if it is newer than the last change (OKF
-  §5.3), so an agent rewriting a reviewed concept can't keep its
-  human-reviewed badge. Only a person can add a human review: the tool asks
+  when. New Kyo reviews record which version of the text the reviewer
+  saw. Editing that text retires the review, even within the same second.
+  Only a person can add a human review: the tool asks
   them to confirm it in the client.
 - **Knowledge that ages honestly.** Concepts carry a `stale_after` date and
   a lifecycle. Deprecated concepts point at their replacement, and searches
@@ -463,8 +463,11 @@ highlights:
   bundle.
 - Odd values never make a concept unreadable: blank is absent, one item is
   a list of one, and unknown keys and values are kept (§11.2).
-- Trust tiers count only reviews newer than `generated.at` (§5.3). An
-  unparseable `stale_after` is stale (§5.5).
+- Reviews must be dated at or after `generated.at` (§5.3). New human
+  reviews also carry `x-kyo-revision`, a fingerprint of the type, title,
+  description and body. Older reviews still rely on timestamps alone.
+  When editing those files by hand, update `generated.at` too.
+  An unparseable `stale_after` is stale (§5.5).
 - `superseded_by` retires a concept in favour of another (§5.4).
 - Links and path fields resolve the same way, and both are graph edges
   (§6).
