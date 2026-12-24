@@ -456,16 +456,13 @@ def _result(
     }
 
 
-def _attempt(
-    repo: _Repo, join: bool, allow_mass_removal: bool, allow_secrets: bool
-) -> Dict[str, Any]:
-    remote = _fetch(repo)
-    with store.locked(repo.db_path):
-        head = _commit_local(repo)
+def _plan(
+    repo: _Repo, head: Optional[str], remote: Optional[str], join: bool
+) -> Tuple[Files, Files, MergeResult]:
     if head is None and remote is None:
         raise SyncBlocked("there is nothing to sync yet: the catalogue is empty")
     if head == remote:  # the usual case, so it reads no notes
-        return _result(False, {}, {}, MergeResult({}, [], [], {}))
+        return {}, {}, MergeResult({}, [], [], {})
     mine, theirs = repo.files(head), repo.files(remote)
     base: Files = {}
     if head and remote:
@@ -488,6 +485,104 @@ def _attempt(
         merged = MergeResult(mine, [], [], {})
     else:
         merged = merge_bundles(base, mine, theirs)
+    return mine, theirs, merged
+
+
+def _preview_key(repo: _Repo, head: Optional[str], remote: Optional[str]) -> str:
+    tree = repo.text("rev-parse", f"{head}^{{tree}}") if head else "empty"
+    return f"{tree}:{remote or 'empty'}"
+
+
+def _changes(before: Files, after: Files) -> Dict[str, Any]:
+    from kyo_mcp.merge import _read
+
+    old, new = _read(before).notes, _read(after).notes
+    both = sorted(old.keys() & new.keys())
+    return {
+        "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()),
+        "moved": {
+            i: [old[i].path, new[i].path] for i in both if old[i].path != new[i].path
+        },
+        "edited": [i for i in both if old[i].state() != new[i].state()],
+    }
+
+
+def preview(
+    db_path: Optional[Path] = None, *, url: Optional[str] = None
+) -> Dict[str, Any]:
+    """Run the real merge against a temporary history and never apply or push."""
+    join = url is not None
+    live = _Repo(db_path, interactive=True)
+    if join == configured(db_path):
+        raise SyncError(
+            "Use sync now --preview on a configured device or sync join URL --preview on a new one."
+        )
+    if url is not None:
+        url = _checked_url(url, live.bundle)
+        if _is_public(url):
+            raise SyncError("Choose a private remote.")
+    else:
+        url = live.text("remote", "get-url", REMOTE)
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = _Repo(Path(tmp) / "preview.db", interactive=True)
+        with store.locked(db_path):
+            store._check_bundle_root(live.bundle, db_path)
+            if store.move_journal(db_path).exists():
+                raise SyncBlocked(
+                    "Complete the pending move with kyo-cli refresh first."
+                )
+            if live.bundle.is_dir():
+                repo.bundle = live.bundle
+            elif not join or live.path.exists():
+                raise SyncBlocked("Restore the missing bundle before previewing.")
+            if live.path.is_dir():
+                # Keep the same ancestry without copying the notes' entire history.
+                repo.path.mkdir()
+                repo.run("init", "--quiet", "--initial-branch=main")
+                (repo.path / "objects/info/alternates").write_text(
+                    (live.path / "objects").as_posix() + "\n", encoding="utf-8"
+                )
+                for ref in ("HEAD", TRACKING):
+                    commit = live.commit_id(ref)
+                    if commit:
+                        repo.run("update-ref", ref, commit)
+                if repo.commit_id("HEAD"):
+                    repo.run("read-tree", "HEAD")
+            history.init(repo.path, repo.bundle)
+            head = repo.commit_id("HEAD")
+        repo.run("remote", "add", REMOTE, url)
+        remote = _fetch(repo)
+        if join and not concept_ids(repo.files(remote)):
+            raise SyncError("The remote has no concepts to join.")
+        mine, theirs, merged = _plan(repo, head, remote, join)
+        return {
+            "preview": _preview_key(repo, head, remote),
+            "local": _changes(mine, merged.files),
+            "remote": _changes(theirs, merged.files),
+            "restored": merged.restored,
+            "conflicts": merged.conflicted,
+            "renamed": merged.renamed,
+        }
+
+
+def _attempt(
+    repo: _Repo,
+    join: bool,
+    allow_mass_removal: bool,
+    allow_secrets: bool,
+    expected: Optional[str] = None,
+) -> Dict[str, Any]:
+    remote = _fetch(repo)
+    with store.locked(repo.db_path):
+        head = _commit_local(repo)
+    if expected is not None and expected != _preview_key(repo, head, remote):
+        raise SyncBlocked(
+            "The local notes or remote changed. Preview again before syncing."
+        )
+    mine, theirs, merged = _plan(repo, head, remote, join)
+    if head == remote:
+        return _result(False, {}, {}, merged)
     files = merged.files
     if not allow_mass_removal:
         _check_removals(mine, files, "here")
@@ -541,6 +636,7 @@ def sync_now(
     allow_secrets: bool = False,
     wait: float = 60,
     _join: bool = False,
+    expected: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Bring this device and the remote in line. Raises SyncError, or
     SyncBlocked when the user has to decide something."""
@@ -554,7 +650,9 @@ def sync_now(
         try:
             for attempt in range(_ATTEMPTS):
                 try:
-                    result = _attempt(repo, _join, allow_mass_removal, allow_secrets)
+                    result = _attempt(
+                        repo, _join, allow_mass_removal, allow_secrets, expected
+                    )
                     break
                 except _Moved:
                     time.sleep(0.2 * attempt)
@@ -642,7 +740,11 @@ def _is_public(url: str) -> bool:
 
 
 def _connect(
-    url: str, device: str, db_path: Optional[Path], join: bool
+    url: str,
+    device: str,
+    db_path: Optional[Path],
+    join: bool,
+    expected: Optional[str] = None,
 ) -> Dict[str, Any]:
     if configured(db_path):
         raise SyncError("this device already syncs; `kyo-cli sync stop` disconnects it")
@@ -690,7 +792,7 @@ def _connect(
             if not repo.ok("merge-base", "HEAD", TRACKING):
                 raise taken
         (repo.path / history.DEVICE_FILE).write_text(f"{device}\n", encoding="utf-8")
-        result = sync_now(db_path, interactive=True, _join=join)
+        result = sync_now(db_path, interactive=True, _join=join, expected=expected)
     except BaseException:
         stop(db_path)
         raise
@@ -739,10 +841,16 @@ def offer(db_path: Optional[Path] = None) -> str:
     )
 
 
-def join(url: str, device: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
+def join(
+    url: str,
+    device: str,
+    db_path: Optional[Path] = None,
+    *,
+    expected: Optional[str] = None,
+) -> Dict[str, Any]:
     """Sync this device with a catalogue another device put in the remote.
     Concepts already here are merged into it."""
-    return _connect(url, device, db_path, join=True)
+    return _connect(url, device, db_path, join=True, expected=expected)
 
 
 def stop(db_path: Optional[Path] = None) -> Dict[str, Any]:

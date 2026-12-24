@@ -773,6 +773,15 @@ def cmd_sync(args: argparse.Namespace) -> Any:
     """Sync the catalogue between devices through a git remote."""
     from kyo_mcp import sync
 
+    if args.preview or args.apply is not None:
+        if args.action not in ("join", "now") or (
+            args.preview and args.apply is not None
+        ):
+            raise CommandError("Use --preview or --apply TOKEN with sync join or now")
+        if args.action == "join" and not args.url:
+            raise CommandError("sync join needs the remote URL")
+        if args.preview:
+            return sync.preview(url=args.url if args.action == "join" else None)
     if args.action in ("setup", "join"):
         if not args.device:
             raise CommandError(f"sync {args.action} needs --device LABEL")
@@ -780,12 +789,13 @@ def cmd_sync(args: argparse.Namespace) -> Any:
             return sync.setup(args.url, args.device)
         if not args.url:
             raise CommandError("sync join needs the remote's URL")
-        return sync.join(args.url, args.device)
+        return sync.join(args.url, args.device, expected=args.apply)
     if args.action == "run":
         return _sync_run(args)
     if args.action == "now":
         return sync.sync_now(
             interactive=not args.background,
+            expected=args.apply,
             allow_mass_removal=args.allow_mass_removal,
             allow_secrets=args.allow_secrets,
         )
@@ -1212,6 +1222,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Push even if a note seems to hold a key or token",
     )
     p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument(
+        "--preview", action="store_true", help="Show changes without applying"
+    )
+    p.add_argument("--apply", help="Require a matching sync preview token")
     p.set_defaults(func=cmd_sync)
 
     p = subparsers.add_parser(
