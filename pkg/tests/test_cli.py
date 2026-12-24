@@ -384,3 +384,35 @@ async def test_partial_cli_reads_and_edits(capsys):
     _, row, _ = await run_cli(capsys, "get_concept", node)
     assert row["body_text"] == body.replace("change", "done")
     assert row["tags"] == ["keep", "a"]
+
+
+async def test_doctor_does_not_initialize_or_sync(capsys, tmp_path, monkeypatch):
+    root = tmp_path / "unmounted"
+    monkeypatch.setenv("KYO_BUNDLE_DIR", str(root))
+    monkeypatch.setenv("KYO_DB_PATH", str(tmp_path / "absent" / "db"))
+    with patch("kyo_mcp.sync.after_command") as trigger:
+        code, out, _ = await run_cli(capsys, "doctor")
+    trigger.assert_not_called()
+    assert code == 0 and not out["ok"]
+    assert out["index"]["source"] == "KYO_DB_PATH"
+    assert out["bundle"]["source"] == "KYO_BUNDLE_DIR"
+    assert not root.exists() and not (tmp_path / "absent").exists()
+
+
+async def test_doctor_reports_mismatch_without_private_data(
+    capsys, tmp_path, monkeypatch
+):
+    from kyo_mcp import history, store
+
+    await run_cli(capsys, "create_concept", "PrivateTitle", "PrivateBody")
+    wrong = tmp_path / "wrong"
+    monkeypatch.setenv("KYO_BUNDLE_DIR", str(wrong))
+    repo = store.history_repository()
+    repo.mkdir()
+    (repo / history.DEVICE_FILE).write_text("PrivateDevice")
+    (repo.parent / "sync.json").write_text('{"blocked": true, "error": "PrivateError"}')
+    _, out, _ = await run_cli(capsys, "doctor")
+    codes = {p["code"] for p in out["problems"]}
+    assert {"wrong_bundle", "sync_blocked"} <= codes
+    assert not wrong.exists()
+    assert "Private" not in json.dumps(out["problems"] + [out["sync"]])

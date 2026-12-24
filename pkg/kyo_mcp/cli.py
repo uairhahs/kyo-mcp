@@ -145,6 +145,12 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
     return first_matches(results, args.limit if args.limit > 0 else None)
 
 
+def cmd_doctor(args: argparse.Namespace) -> Any:
+    from kyo_mcp.doctor import diagnose
+
+    return diagnose()
+
+
 def cmd_stats(args: argparse.Namespace) -> Any:
     """Catalogue summary: totals, types, statuses, trust tiers, freshness, and tags."""
     return {
@@ -897,6 +903,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--tag-limit", type=int, default=50, help="Top tags to list")
     p.set_defaults(func=cmd_stats)
+    p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
+    p.set_defaults(func=cmd_doctor)
 
     p = subparsers.add_parser("get_concept")
     p.add_argument("concept_id")
@@ -1265,7 +1273,7 @@ def build_parser() -> argparse.ArgumentParser:
 async def run(argv: list[str] | None = None) -> int:
     """Run a command, then sync in the background if there is reason to."""
     args = build_parser().parse_args(argv)
-    if args.func is cmd_sync or (
+    if args.func in (cmd_sync, cmd_doctor) or (
         args.func is cmd_history
         and args.action in ("show", "restore")
         and args.apply is None
@@ -1303,6 +1311,7 @@ async def _run_command(args: argparse.Namespace) -> int:
             args.func is cmd_history and args.action in ("show", "restore")
         ) and args.func not in (
             cmd_refresh,
+            cmd_doctor,
             cmd_validate_bundle,
             cmd_upgrade_bundle,
             cmd_move_bundle,

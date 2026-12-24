@@ -418,6 +418,12 @@ And offers three prompts, ready-made tasks a person can pick:
 
 ## Command line
 
+Run `kyo-cli doctor` to check which bundle, index and history paths are
+active and whether sync needs attention. It works offline and skips
+refresh and background sync. Read the JSON `ok` and `problems` fields
+for the result. The output includes local paths, so check them before
+sharing it. It omits note contents, remote URLs and raw sync errors.
+
 For concurrent editing, pass the revision from a Markdown or section read as
 `expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`
 from `get_concept` and `update_concept --expected-revision`. A changed file
@@ -431,6 +437,7 @@ harnesses.
 search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
+doctor
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
                [--source S] [--status S] [--stale-after D] [--superseded-by ID]
@@ -457,6 +464,8 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 history init | log [--limit N]
+history show <id> --at COMMIT
+history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
 sync now [--allow-mass-removal] [--allow-secrets] | status | stop
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
