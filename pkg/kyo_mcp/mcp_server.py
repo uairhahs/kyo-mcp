@@ -30,7 +30,8 @@ from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_b
 from kyo_mcp.bundle_format import (
     KYO_CONFLICTS_KEY,
     allows_root_fallback,
-    body_sections,
+    select_sections,
+    replace_once,
     declared_version,
     one_line,
     suggested_path,
@@ -303,28 +304,10 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
     """The parts of a node under the `wanted` headings, with what a reader
     needs to judge them: its state, description, intro, and what is missing."""
     body = node.get("body_text") or ""
-    intro_end, sections = body_sections(body)
-
-    def key(heading: str) -> str:
-        return " ".join(heading.lstrip("#").split()).casefold()
-
-    keys = {key(w) for w in wanted}
-    unknown = [w for w in wanted if key(w) not in {key(s.heading) for s in sections}]
-    if unknown:
-        have = "; ".join(s.heading for s in sections) or "none, so read it whole"
-        raise ToolError(
-            f"No section named {', '.join(unknown)} in {node['id']}. Sections: {have}"
-        )
-
-    parts, left_out, shown_to = [body[:intro_end]], [], intro_end
-    for s in sections:
-        if s.start < shown_to:
-            continue  # inside a section already shown
-        if key(s.heading) in keys:
-            parts.append(body[s.start : s.end])
-            shown_to = s.end
-        else:
-            left_out.append(s.heading)
+    try:
+        selected, left_out = select_sections(node["id"], body, wanted)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
     status = node.get("status") or "stable"
     if node.get("superseded_by"):
@@ -346,7 +329,7 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
             "PARTIAL: to change this node, use update_kyo_node with old_text and "
             "new_text, never body. Left out: " + "; ".join(left_out)
         )
-    return "\n".join(lines) + "\n---\n" + "".join(parts)
+    return "\n".join(lines) + "\n---\n" + selected
 
 
 @kyo_tool(title="Read a node", read_only=True)
@@ -391,24 +374,6 @@ async def get_kyo_node(
         for link in links:
             output += f"- {link['source_id']} -[{link['relation_type']}]-> {link['target_id']}\n"
     return output
-
-
-def _replace_once(node_id: str, old_text: str, new_text: str) -> str:
-    """A node's body with the one place `old_text` occurs replaced."""
-    body = _require_node(node_id).get("body_text") or ""
-    # Overlapping occurrences count too, which str.count would miss.
-    first = body.find(old_text)
-    if first < 0:
-        raise ToolError(
-            f"old_text isn't in the body of {node_id}; copy it exactly from "
-            "get_kyo_node. Nothing was changed."
-        )
-    if body.find(old_text, first + 1) >= 0:
-        raise ToolError(
-            f"old_text is in the body of {node_id} more than once; include more "
-            "of the text around it. Nothing was changed."
-        )
-    return body[:first] + new_text + body[first + len(old_text) :]
 
 
 @mcp.tool(
@@ -504,7 +469,15 @@ async def update_kyo_node(
                 )
             new_body = body
             if old_text is not None and new_text is not None:
-                new_body = _replace_once(node_id, old_text, new_text)
+                try:
+                    new_body = replace_once(
+                        node_id,
+                        _require_node(node_id).get("body_text") or "",
+                        old_text,
+                        new_text,
+                    )
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
             if not local_changes and new_body is None and not conflicts_settled:
                 raise ToolError("Nothing to update: pass at least one field.")
             if new_body is not None or {"title", "description", "type"} & set(

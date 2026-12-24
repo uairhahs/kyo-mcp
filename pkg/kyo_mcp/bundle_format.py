@@ -450,3 +450,48 @@ def rewrite_body_links(body: str, from_old: str, from_new: str, remap) -> str:
         if new != href:
             out = out[: m.start(2)] + new + out[m.end(2) :]
     return out
+
+
+def select_sections(
+    node_id: str, body: str, wanted: List[str]
+) -> Tuple[str, List[str]]:
+    intro_end, sections = body_sections(body)
+
+    def key(heading: str) -> str:
+        return " ".join(heading.lstrip("#").split()).casefold()
+
+    keys = {key(w) for w in wanted}
+    unknown = [w for w in wanted if key(w) not in {key(s.heading) for s in sections}]
+    if unknown:
+        have = "; ".join(s.heading for s in sections) or "none, so read it whole"
+        raise ValueError(
+            f"No section named {', '.join(unknown)} in {node_id}. Sections: {have}"
+        )
+
+    parts, left_out, shown_to = [body[:intro_end]], [], intro_end
+    for s in sections:
+        if s.start < shown_to:
+            continue  # inside a section already shown
+        if key(s.heading) in keys:
+            parts.append(body[s.start : s.end])
+            shown_to = s.end
+        else:
+            left_out.append(s.heading)
+
+    return "".join(parts), left_out
+
+
+def replace_once(node_id: str, body: str, old_text: str, new_text: str) -> str:
+    # Overlapping occurrences count too, which str.count would miss.
+    first = body.find(old_text)
+    if first < 0:
+        raise ValueError(
+            f"old_text isn't in the body of {node_id}; copy it exactly from "
+            "the current node. Nothing was changed."
+        )
+    if body.find(old_text, first + 1) >= 0:
+        raise ValueError(
+            f"old_text is in the body of {node_id} more than once; include more "
+            "of the text around it. Nothing was changed."
+        )
+    return body[:first] + new_text + body[first + len(old_text) :]

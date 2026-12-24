@@ -413,11 +413,12 @@ harnesses.
 search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
-get_concept <id>
+get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
                [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                [--resource-uri URI]
 update_concept <id> [--expected-revision REV] [--title T] [--summary D] [--content TEXT] [--type T]
+               [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
 create_link <source> <target> <relation>

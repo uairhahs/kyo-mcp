@@ -361,3 +361,26 @@ async def test_guarded_cli_edit(capsys):
     assert (await run_cli(capsys, *args, "--tag", "added"))[0] == 0
     code, _, err = await run_cli(capsys, *args, "--content", "lost")
     assert code == 1 and "Revision conflict" in err["error"]
+
+
+async def test_partial_cli_reads_and_edits(capsys):
+    body = "# First\nkeep\n# Other\nchange\n# Other\nmore\n"
+    _, created, _ = await run_cli(
+        capsys, "create_concept", "Note", "Test", "--content", body, "--tag", "keep"
+    )
+    node = created["concept_id"]
+    _, part, _ = await run_cli(capsys, "get_concept", node, "--section", "Other")
+    assert part["partial"] and part["omitted_sections"] == ["First"]
+    assert "more" in part["body_text"] and "keep" not in part["body_text"]
+    edit = ("update_concept", node, "--old-text")
+    for old in ["missing", "Other"]:
+        assert (await run_cli(capsys, *edit, old, "--new-text", "bad"))[0] == 1
+    assert (
+        await run_cli(capsys, *edit, "change", "--new-text", "done", "--add-tag", "a")
+    )[0] == 0
+    assert not (await run_cli(capsys, "update_concept", node, "--add-tag", "a"))[1][
+        "updated"
+    ]
+    _, row, _ = await run_cli(capsys, "get_concept", node)
+    assert row["body_text"] == body.replace("change", "done")
+    assert row["tags"] == ["keep", "a"]
