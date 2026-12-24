@@ -16,6 +16,7 @@ NetworkX view on demand.
 """
 
 import asyncio
+from contextvars import ContextVar
 import functools
 import ipaddress
 import itertools
@@ -160,7 +161,9 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
 
 
 def _tier(row: Dict[str, Any]) -> str:
-    return compute_trust_tier(row.get("verified"), row.get("generated"))
+    return compute_trust_tier(
+        row.get("verified"), row.get("generated"), row.get("revision")
+    )
 
 
 def _superseded(
@@ -895,6 +898,9 @@ def _can_elicit(ctx: Context) -> bool:
     )
 
 
+_review_revision: ContextVar[str] = ContextVar("review_revision")
+
+
 async def _confirm_review(
     node_id: str, ctx: Context
 ) -> Optional[Elicit[VerificationConfirmation]]:
@@ -905,9 +911,11 @@ async def _confirm_review(
     node = _require_node(node_id)
     if not _can_elicit(ctx):
         return None
+    revision = node["revision"]
+    _review_revision.set(revision)
     return Elicit(
         f'Mark "{node.get("title") or node_id}" ({node_id}) as reviewed by you? '
-        "Its trust tier becomes Human-Reviewed.",
+        f"Its trust tier becomes Human-Reviewed. Revision {revision}.",
         VerificationConfirmation,
     )
 
@@ -949,7 +957,16 @@ async def verify_kyo_node(
     if not actor:
         raise ToolError("Not verified: no reviewer name was given.")
     event = {"by": actor, "at": now_iso()}
-    if not await _blocking(store.verify_concept, node_id, event):
+    try:
+        saved = await _blocking(
+            store.verify_concept,
+            node_id,
+            event,
+            expected_revision=_review_revision.get(_require_node(node_id)["revision"]),
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if not saved:
         raise ToolError(f"Node {node_id} not found in catalogue.")
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
@@ -966,7 +983,7 @@ async def get_node_trust_status(node_id: str) -> str:
     }[freshness(stale_after)]
     generated = r.get("generated") or {}
     verified = r.get("verified") or []
-    current = current_verifications(verified, generated)
+    current = current_verifications(verified, generated, r.get("revision"))
     earlier = [v for v in current_verifications(verified) if v not in current]
     reviews = ", ".join(f"{v['by']} at {v['at']}" for v in current) or "none current"
     if earlier:

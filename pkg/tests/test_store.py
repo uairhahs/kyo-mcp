@@ -74,7 +74,11 @@ class TestWrites:
             "kyo-a", {"by": "alice", "at": "2026-01-01T00:00:00Z"}
         )
         assert frontmatter("kyo-a")["verified"] == [
-            {"by": "human:alice", "at": "2026-01-01T00:00:00Z"}
+            {
+                "by": "human:alice",
+                "at": "2026-01-01T00:00:00Z",
+                "x-kyo-revision": db.get_concept_by_id("kyo-a")["revision"],
+            }
         ]
         assert not store.verify_concept("kyo-missing", {"by": "x"})
 

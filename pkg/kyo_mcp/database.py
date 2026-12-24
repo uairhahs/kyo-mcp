@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -389,7 +390,15 @@ def create_concept(
             validated = validated.model_copy(
                 update={"bundle_path": stored[BUNDLE_PATH_KEY]}
             )
-        internal = {}
+        content = [
+            validated.type,
+            validated.title,
+            validated.description,
+            markdown_body.rstrip("\n"),
+        ]
+        internal: Dict[str, Any] = {
+            "_kyo_revision": hashlib.sha256(json.dumps(content).encode()).hexdigest()
+        }
         if file_stamp is not None:
             internal[FILE_STAMP_KEY] = file_stamp
         if file_links is not None:
@@ -576,6 +585,7 @@ def _deserialize_concept(row: sqlite3.Row) -> Dict[str, Any]:
         row_dict["tags"] = []
 
     metadata = _load_json(row_dict.get("metadata"))
+    row_dict["revision"] = metadata.pop("_kyo_revision", None)
     row_dict["generated"] = metadata.pop("generated", None)
     row_dict["verified"] = metadata.pop("verified", [])
     row_dict["sources"] = metadata.pop("sources", [])
@@ -602,11 +612,13 @@ def _deserialize_concept(row: sqlite3.Row) -> Dict[str, Any]:
 # strict AND match only has to cover the words that actually carry
 # meaning; _fts_terms below still falls back further, to an OR match,
 # when even that comes up empty.
-_STOPWORDS = frozenset("""
+_STOPWORDS = frozenset(
+    """
     a an the is are was were be been being do does did what which who
     whom this that these those of in on at to for and or but with about
     from as it its we you i me my our us
-    """.split())
+    """.split()
+)
 
 
 def _fts_terms(search_term: str) -> List[str]:
@@ -837,7 +849,9 @@ def catalogue_stats(
         "SELECT metadata FROM knowledge_concepts"
     ).fetchall():
         meta = _load_json(raw_meta)
-        tier = trust_tier(meta.get("verified"), meta.get("generated"))
+        tier = trust_tier(
+            meta.get("verified"), meta.get("generated"), meta.get("_kyo_revision")
+        )
         tiers[tier] += 1
         freshness_counts[freshness(meta.get("stale_after"))] += 1
 
