@@ -480,3 +480,41 @@ async def test_mcp_writes_run_single_refresh(monkeypatch):
     calls = 0
     await update_kyo_node(node_id, title="Twice")
     assert calls == 1
+
+
+def test_reused_path_after_move_survives_merge_and_reindex():
+    from kyo_mcp.merge import merge_bundles
+
+    root = store.bundle_dir()
+    original = path_derived_id("alpha")
+    edit(root / "alpha.md", "---\ntype: concept\n---\nOriginal")
+    store.refresh()
+    store.move_concept(original, "beta")
+    edit(root / "alpha.md", "---\ntype: concept\n---\nSecond")
+    store.refresh()
+    ids = {r["bundle_path"]: r["id"] for r in db.query_catalog()}
+    assert ids["beta"] == original != ids["alpha"]
+    files = {f.name: f.read_bytes() for f in root.glob("*.md")}
+    merged = merge_bundles(files, files, files)
+    assert merged.files.keys() == files.keys()
+    for name, data in merged.files.items():
+        (root / name).write_bytes(data)
+    store.refresh()
+    assert {r["bundle_path"]: r["id"] for r in db.query_catalog()} == ids
+
+
+def test_draft_blocks_update_link_and_delete():
+    save("a", "A")
+    save("b", "B")
+    store.add_link("a", "b", "references")
+    file = file_of("a")
+    draft = "---\ntype: [oops\n---\nDraft"
+    edit(file, draft)
+    with pytest.raises(ValueError, match="differs"):
+        store.update_concept("a", {"tags": ["edited"]})
+    with pytest.raises(ValueError, match="differs"):
+        store.remove_link("a", "b")
+    with pytest.raises(ValueError, match="differs"):
+        store.delete_concept("b")
+    assert file.read_text() == draft
+    assert file_of("b").exists()

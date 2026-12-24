@@ -91,6 +91,15 @@ def path_derived_id(bundle_path: str) -> str:
     return f"kyo-{uuid.uuid5(_ID_NAMESPACE, bundle_path).hex[:12]}"
 
 
+def available_id(path: str, reserved: Collection[str]) -> str:
+    candidate = path_derived_id(path)
+    n = 0
+    while candidate in reserved:
+        n += 1
+        candidate = path_derived_id(f"{path}\0{n}")
+    return candidate
+
+
 def is_valid_kyo_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(_ID_PATTERN.match(value))
 
