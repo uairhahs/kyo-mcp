@@ -202,6 +202,13 @@ kyogit revert <commit>   # undo one action
 
 It is local to the device until you turn on sync.
 
+Moves also work with history disabled. Before changing files Kyo records
+the intended writes beside the index. After an interruption, the next
+refresh finishes the move. If a file differs from both expected versions,
+sync pauses. Save your edits separately before restoring the expected
+version and running `kyo-cli refresh`. The temporary plan contains note
+text, so keep it private.
+
 ### Recover one note
 
 Pick a commit from `kyo-cli history log`. Use the concept ID even if the
@@ -240,6 +247,30 @@ usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 
 If you already added a remote to the history yourself, `kyo-cli sync setup
 --device laptop` without a URL uses that one.
+
+### Preview changes and resolve conflicts
+
+Use `kyo-cli sync now --preview` or `kyo-cli sync join URL --preview`.
+Kyo fetches into temporary Git storage and reports changes on each side
+by concept ID. It leaves the live bundle, index, history and remote alone.
+To check that the inputs still match, pass the returned `preview` token
+to `sync now --apply TOKEN` or `sync join URL --device LABEL --apply TOKEN`.
+The usual safety checks still run on apply. A preview does not pause
+automatic sync.
+
+Run `kyo-cli conflicts ID` to see numbered entries, both values, available
+provenance and body diffs. Leave a decision pending by taking no action.
+To settle one entry, use its number and the revision from that listing.
+
+```bash
+kyo-cli conflicts ID 1 --take other --expected-revision REV
+```
+
+Use `--take kept` to accept the current note, or `--edit TEXT` to supply
+new text for a passage or text field. List again after each change because
+the numbers and revision change. For an ambiguous passage, custom field or
+delete decision, edit the note manually and accept the result with
+`--take kept`. Deleting the whole concept requires `delete_concept`.
 
 ### As an off-site copy
 
@@ -438,6 +469,7 @@ search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
 doctor
+conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
                [--source S] [--status S] [--stale-after D] [--superseded-by ID]
@@ -467,7 +499,7 @@ history init | log [--limit N]
 history show <id> --at COMMIT
 history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
-sync now [--allow-mass-removal] [--allow-secrets] | status | stop
+sync now [--preview | --apply TOKEN] [--allow-mass-removal] [--allow-secrets] | status | stop
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]

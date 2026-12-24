@@ -145,6 +145,18 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
     return first_matches(results, args.limit if args.limit > 0 else None)
 
 
+def cmd_conflicts(args: argparse.Namespace) -> Any:
+    from kyo_mcp.conflicts import resolve
+
+    return resolve(
+        args.node_id,
+        args.number,
+        choice=args.take,
+        edit=args.edit,
+        revision=args.expected_revision,
+    )
+
+
 def cmd_doctor(args: argparse.Namespace) -> Any:
     from kyo_mcp.doctor import diagnose
 
@@ -915,6 +927,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_stats)
     p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
     p.set_defaults(func=cmd_doctor)
+    p = subparsers.add_parser(
+        "conflicts", help="List sync conflicts or settle one by number"
+    )
+    p.add_argument("node_id")
+    p.add_argument("number", nargs="?", type=int)
+    p.add_argument("--take", choices=["kept", "other"])
+    p.add_argument("--edit", help="Replacement text for this field or body passage")
+    p.add_argument("--expected-revision", help="Revision from the conflict listing")
+    p.set_defaults(func=cmd_conflicts)
 
     p = subparsers.add_parser("get_concept")
     p.add_argument("concept_id")

@@ -838,3 +838,36 @@ def test_preview_join_does_not_initialize(new, remote):
     assert not store.history_repository(b.db).exists()
     sync.join(remote, "second", b.db, expected=result["preview"])
     assert b.body("one")
+
+
+def test_resolve_one_conflict_at_a_time(pair):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    a.edit("kyo-0", "Left.\n", description="First", at="2026-01-01")
+    b.edit("kyo-0", "Right.\n", description="Second", at="2026-02-01")
+    a.sync()
+    assert sync.preview(b.db)["conflicts"] == ["kyo-0"]
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    assert len(listing["conflicts"]) == 2
+    body = next(e for e in listing["conflicts"] if e["field"] == "body")
+    assert body["diff"] and body["written"]
+    answer = resolve(
+        "kyo-0",
+        body["number"],
+        choice="other",
+        revision=listing["revision"],
+        db_path=b.db,
+    )
+    assert answer["remaining"] == 1 and b.body("kyo-0") == "Left.\n"
+    with pytest.raises(ValueError, match="Revision conflict"):
+        resolve("kyo-0", 1, choice="kept", revision=listing["revision"], db_path=b.db)
+    settle(a, b)
+    assert lint_catalogue(checks=["conflicts"], db_path=a.db)["findings"] == 1
+    pending = resolve("kyo-0", db_path=a.db)
+    assert pending["conflicts"][0]["field"] == "description"
+    resolve("kyo-0", 1, edit="Combined", revision=pending["revision"], db_path=a.db)
+    settle(a, b)
+    assert not resolve("kyo-0", db_path=b.db)["conflicts"]
+    assert db.get_concept_by_id("kyo-0", db_path=b.db)["description"] == "Combined"
