@@ -588,6 +588,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
         return f"Node {node_id} deleted locally; its synced memories were kept"
 
     bridge = BridgeLayer()
+    await _blocking(store.check_delete, node_id)
     result = await bridge.delete_concept_from_memory_systems(node_id)
     if bridge.last_error:
         kept = "Node" if node is not None else "Pending deletion of"

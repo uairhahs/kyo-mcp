@@ -508,6 +508,7 @@ async def cmd_delete_concept(args: argparse.Namespace) -> Any:
     result: dict[str, Any] = {"deleted": True, "concept_id": args.concept_id}
     if not args.local_only:
         bridge = _bridge()
+        store.check_delete(args.concept_id)
         remote = await bridge.delete_concept_from_memory_systems(args.concept_id)
         if bridge.last_error:
             raise CommandError(

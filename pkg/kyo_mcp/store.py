@@ -100,6 +100,7 @@ from kyo_mcp.bundle_format import (
     is_valid_kyo_id,
     link_label,
     one_line,
+    available_id,
     path_derived_id,
     path_field_values,
     relative_link,
@@ -763,13 +764,16 @@ def refresh(
         claimed: Dict[str, str] = {
             r["id"]: p for p, r in by_path.items() if p in files and p not in parsed
         }
+        reserved = set(claimed)
+        reserved.update(c.id for c, *_ in parsed.values() if is_valid_kyo_id(c.id))
         ids: Dict[str, str] = {}
         for path, (concept, _, _, _) in sorted(parsed.items()):
             wanted = concept.id
             if is_valid_kyo_id(wanted) and claimed.get(wanted, path) == path:
                 node_id = wanted
             else:
-                node_id = path_derived_id(path)
+                node_id = available_id(path, reserved)
+                reserved.add(node_id)
                 if wanted:
                     reason = (
                         f"x-kyo-id {wanted!r} is already used by {claimed[wanted]}.md"
@@ -893,6 +897,27 @@ def _index_written_file(
 # --- Writes: change a file, then re-index it ---------------------------------
 
 
+def _check_file(row: Dict[str, Any], db_path: Optional[Path]) -> None:
+    stamp = row.get("file_stamp")
+    if stamp:
+        file = concept_file(row["bundle_path"], db_path)
+        if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != stamp["sha256"]:
+            raise ValueError(f"{file} differs from the index. Finish editing and refresh before retrying.")
+
+
+def check_delete(concept_id: str, db_path: Optional[Path] = None) -> None:
+    with locked(db_path):
+        refresh(db_path)
+        target = db.get_concept_by_id(concept_id, db_path=db_path)
+        if not target:
+            return
+        _check_file(target, db_path)
+        for row in db.query_catalog(db_path=db_path, include_body=False):
+            if any(resolve_link(link["target"], row["bundle_path"]) == target["bundle_path"]
+                   for link in normalized_links(row.get("file_links"))):
+                _check_file(row, db_path)
+
+
 def save_concept(
     concept_dict: Dict[str, Any],
     body: Optional[str] = None,
@@ -926,6 +951,8 @@ def save_concept(
         if existing and create:
             raise db.ConceptExistsError(f"Concept {concept.id} already exists")
 
+        if existing:
+            _check_file(existing, db_path)
         if existing and merge_history:
             history = [
                 {k: v for k, v in entry.items() if v is not None}
@@ -1102,7 +1129,7 @@ def move_concept(
                 f"{new} differs from {old} only in letter case, which is the same "
                 "file on a case-insensitive file system; rename it by hand"
             )
-        if _file_identity(concept_file(old, db_path), old) != concept_id:
+        if _file_identity(concept_file(old, db_path), old) is None:
             raise ValueError(
                 f"{old}.md doesn't parse just now; fix it before moving it"
             )
@@ -1153,7 +1180,7 @@ def move_concept(
             changed, other_body, other_links, other_fields = moved(other)
             if not changed:
                 continue
-            if _file_identity(concept_file(path, db_path), path) != other["id"]:
+            if _file_identity(concept_file(path, db_path), path) is None:
                 skipped.append(other["id"])
                 continue
             full = db.get_concept_by_id(other["id"], db_path=db_path) or other
@@ -1167,6 +1194,8 @@ def move_concept(
                     f"moved: {e}"
                 ) from e
 
+        for planned, _, _ in plan:
+            _check_file(planned, db_path)
         begin_action(f"Move {old} to {new} ({concept_id})", db_path)
         save_concept(
             {**row, **fields},
@@ -1263,6 +1292,7 @@ def delete_concept(
         if row is None:
             return False
         path = row.get("bundle_path")
+        check_delete(concept_id, db_path)
         begin_action(f"Delete {row.get('title')} ({concept_id})", db_path)
         for source in db.query_catalog(db_path=db_path, include_body=False):
             links = normalized_links(source.get("file_links"))
