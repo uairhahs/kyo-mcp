@@ -169,7 +169,7 @@ class _Repo:
             done.stderr.decode("utf-8", "replace").strip(),
         )
 
-    def files(self, commit: Optional[str]) -> Files:
+    def files(self, commit: Optional[str], *, markdown_only: bool = False) -> Files:
         """A commit's files. Links, submodules and hidden files aren't part
         of a bundle, so they are passed over, and never written here."""
         if commit is None:
@@ -183,6 +183,8 @@ class _Repo:
             try:
                 name = raw.decode("utf-8")
             except UnicodeDecodeError:
+                continue
+            if markdown_only and not name.endswith(".md"):
                 continue
             parts = name.split("/")
             if mode.startswith(b"100") and not any(p.startswith(".") for p in parts):

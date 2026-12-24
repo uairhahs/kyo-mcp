@@ -783,3 +783,20 @@ def test_the_run_command_ends_cleanly_on_sigterm(pair):
     process.terminate()
     out, _ = process.communicate(timeout=20)
     assert process.returncode == 0 and json.loads(out) == {"stopped": True}
+
+
+def test_restore_deleted_note_on_another_device(pair):
+    from kyo_mcp.recovery import recover
+
+    a, b = pair
+    rev = a.git("rev-parse", "HEAD").strip()
+    original = a.body("kyo-0")
+    store.delete_concept("kyo-0", db_path=a.db)
+    a.sync()
+    b.sync()
+    preview = recover("kyo-0", rev, db_path=b.db)
+    assert preview["action"] == "recreate"
+    recover("kyo-0", rev, apply=preview["preview"], db_path=b.db)
+    b.sync()
+    a.sync()
+    assert a.body("kyo-0") == original
