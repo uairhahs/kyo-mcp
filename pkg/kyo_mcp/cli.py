@@ -718,7 +718,19 @@ def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
 
 
 def cmd_history(args: argparse.Namespace) -> Any:
-    """Start the bundle's git history, or list its latest commits."""
+    """Manage local history and recover one concept at a time."""
+    if args.action in ("show", "restore"):
+        from kyo_mcp.recovery import recover
+
+        if not args.node_id or not args.at:
+            raise CommandError("Supply a node ID and --at REVISION")
+        if args.action == "show" and args.apply is not None:
+            raise CommandError("--apply requires history restore")
+        return recover(
+            args.node_id, args.at, show=args.action == "show", apply=args.apply
+        )
+    if args.node_id or args.at or args.apply:
+        raise CommandError("Use history show or restore with these options")
     from kyo_mcp import history
 
     with store.locked():
@@ -1135,10 +1147,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "action",
-        choices=["init", "log"],
+        choices=["init", "log", "show", "restore"],
         help="init: start it (nothing is recorded until then); log: latest commits",
     )
     p.add_argument("--limit", type=int, default=20, help="Commits listed by log")
+    p.add_argument("node_id", nargs="?")
+    p.add_argument("--at", help="Commit to read")
+    p.add_argument("--apply", help="Apply a restore preview token")
     p.set_defaults(func=cmd_history)
 
     p = subparsers.add_parser(
@@ -1250,7 +1265,11 @@ def build_parser() -> argparse.ArgumentParser:
 async def run(argv: list[str] | None = None) -> int:
     """Run a command, then sync in the background if there is reason to."""
     args = build_parser().parse_args(argv)
-    if args.func is cmd_sync:
+    if args.func is cmd_sync or (
+        args.func is cmd_history
+        and args.action in ("show", "restore")
+        and args.apply is None
+    ):
         return await _run_command(args)
     from kyo_mcp import sync
 
@@ -1280,7 +1299,9 @@ async def _run_command(args: argparse.Namespace) -> int:
         # nor for `sync`, which does it itself under its own checks,
         # nor for `move_bundle`, which is how a moved bundle, that refresh
         # refuses, is put right.
-        if args.func not in (
+        if not (
+            args.func is cmd_history and args.action in ("show", "restore")
+        ) and args.func not in (
             cmd_refresh,
             cmd_validate_bundle,
             cmd_upgrade_bundle,

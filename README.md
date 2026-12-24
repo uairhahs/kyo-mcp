@@ -202,6 +202,24 @@ kyogit revert <commit>   # undo one action
 
 It is local to the device until you turn on sync.
 
+### Recover one note
+
+Pick a commit from `kyo-cli history log`. Use the concept ID even if the
+file has moved since that commit.
+
+```bash
+kyo-cli history show ID --at COMMIT
+kyo-cli history restore ID --at COMMIT
+kyo-cli history restore ID --at COMMIT --apply PREVIEW
+```
+
+The second command shows a body diff and returns a `preview` token for
+the third. If the destination changes, preview again. An existing note
+keeps its current path, metadata and typed links. A deleted note returns
+with its historical metadata and links if its path is free. Restore writes
+a new commit and leaves other notes alone. Use `show` to copy just a
+paragraph or inspect the original frontmatter.
+
 ## Sync between devices
 
 Kyo syncs through a git remote you own: a private repository on GitHub or

@@ -274,3 +274,43 @@ async def test_cli(capsys):
     assert await cli_run(["history", "log", "--limit", "1"]) == 0
     (entry,) = json.loads(capsys.readouterr().out)
     assert entry["message"] == "Create A (kyo-a)" and entry["files"] == ["t/a.md"]
+
+
+async def test_recover_across_move(repo, capsys):
+    add("a", "Alpha", "Old paragraph")
+    rev = commits()[0]["commit"]
+    store.move_concept("a", "new/place")
+    store.update_concept("a", {"tags": ["keep"]}, "New paragraph")
+    add("b", "Beta")
+    before = store.read_concept_file("b")
+
+    async def call(*args):
+        assert await cli_run(["history", *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert "Old paragraph" in (await call("show", "a", "--at", rev))["markdown"]
+    args = ("restore", "a", "--at", rev)
+    preview = await call(*args)
+    assert preview["path"] == "new/place" and not preview["applied"]
+    assert "New paragraph" in store.read_concept_file("a")
+    assert (await call(*args, "--apply", preview["preview"]))["applied"]
+    assert messages()[0].startswith("Restore a")
+    assert "keep" in store.read_concept_file("a")
+    assert "Old paragraph" in store.read_concept_file("a")
+    assert store.read_concept_file("b") == before
+
+
+def test_restore_refuses_stale_preview_and_reused_path(repo):
+    from kyo_mcp.recovery import recover
+
+    add("a", "Alpha")
+    rev = commits()[0]["commit"]
+    token = recover("a", rev)["preview"]
+    store.update_concept("a", {}, "Later")
+    with pytest.raises(ValueError, match="preview changed"):
+        recover("a", rev, apply=token)
+    store.delete_concept("a")
+    token = recover("a", rev)["preview"]
+    add("b", "Alpha")
+    with pytest.raises(ValueError, match="taken"):
+        recover("a", rev, apply=token)
