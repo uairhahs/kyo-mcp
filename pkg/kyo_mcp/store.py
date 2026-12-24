@@ -29,6 +29,7 @@ Safety rules:
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -599,6 +600,10 @@ def move_bundle(
     wherever Kyo runs.
     """
     with locked(db_path):
+        if move_journal(db_path).exists():
+            raise InterruptedMove(
+                "Refresh the original bundle to complete its pending move first."
+            )
         target = Path(new_dir).expanduser().resolve()
         record = _root_record(db_path)
         recorded = record.read_text(encoding="utf-8").strip() if record.exists() else ""
@@ -682,6 +687,64 @@ def _check_removals(vanished: List[str], filed: int, root: Path) -> None:
     )
 
 
+class InterruptedMove(RuntimeError):
+    """An outside edit prevents automatic completion of a move."""
+
+
+def move_journal(db_path: Optional[Path] = None) -> Path:
+    return _lock_file(db_path).with_suffix(".move.json")
+
+
+def _resume_move(root: Path, db_path: Optional[Path]) -> None:
+    """Replay only unfinished writes. Never replace an intervening edit."""
+    journal = move_journal(db_path)
+    if not journal.exists():
+        return
+    pending = json.loads(journal.read_text(encoding="utf-8"))
+    if pending["bundle"] != str(root):
+        raise InterruptedMove(f"Restore the original bundle before resuming {journal}")
+
+    def unfinished(path: str, before: Optional[str], text: Optional[str]) -> bool:
+        file = root / f"{path}.md"
+        if (
+            not is_valid_bundle_path(path)
+            or file.is_symlink()
+            or not file.resolve().is_relative_to(root.resolve())
+        ):
+            raise InterruptedMove(f"Cannot resume move at {file}")
+        actual = (
+            hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else None
+        )
+        after = hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+        if actual == after:
+            return False
+        if actual != before:
+            raise InterruptedMove(
+                f"{file} changed during a move. Save your edits separately and restore the expected version before retrying. Pending plan: {journal}"
+            )
+        return True
+
+    operations = [op for op in pending["operations"] if unfinished(*op)]
+    if (
+        len(operations)
+        and operations[0][1] is None
+        and not concept_file(pending["operations"][-1][0], db_path).exists()
+    ):
+        raise InterruptedMove(
+            "Both move paths are missing. Restore the bundle before retrying."
+        )
+    for path, before, text in operations:
+        if unfinished(path, before, text):
+            file = root / f"{path}.md"
+            if text is None:
+                remove_file(file, root)
+            else:
+                write_file(file, text)
+    if _lock_file(db_path) not in _actions:
+        _record_outside_edits(db_path)
+    journal.unlink()
+
+
 def refresh(
     db_path: Optional[Path] = None, allow_mass_removal: bool = False
 ) -> Dict[str, Any]:
@@ -694,6 +757,7 @@ def refresh(
     with locked(db_path):
         root = bundle_dir(db_path)
         _check_bundle_root(root, db_path)
+        _resume_move(root, db_path)
         root.mkdir(parents=True, exist_ok=True)
         report: Dict[str, Any] = {
             "bundle": str(root),
@@ -947,14 +1011,12 @@ def save_concept(
     kyo_links: Optional[List[Dict[str, str]]] = None,
     db_path: Optional[Path] = None,
     _refresh: bool = True,
-    _move_to: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create or replace a concept by writing its file, then index it.
 
     With create=True an existing id raises ConceptExistsError. On a
     replace, verification history is merged (unless merge_history=False),
-    the file keeps its path (move_concept passes `_move_to`, a free path,
-    to change it), and `body` / `kyo_links` default to the current ones.
+    the file keeps its path, and `body` / `kyo_links` default to the current ones.
     Returns the indexed concept.
     """
     with locked(db_path):
@@ -998,7 +1060,7 @@ def save_concept(
         rows = db.query_catalog(db_path=db_path, include_body=False)
         root = bundle_dir(db_path)
         old_path = (existing or {}).get("bundle_path")
-        path = _move_to or old_path
+        path = old_path
         if not path:
             taken = {r["bundle_path"] for r in rows if r.get("bundle_path")}
             base = (
@@ -1016,8 +1078,6 @@ def save_concept(
         file = root / f"{path}.md"
         text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
-        if old_path and old_path != path:
-            remove_file(concept_file(old_path, db_path), root)
         _index_written_file(file, path, node_id, db_path)
         scoped = {node_id} if old_path == path else None
         _rebuild_links(db_path, changed_ids=scoped)
@@ -1215,25 +1275,34 @@ def move_concept(
                     f"moved: {e}"
                 ) from e
 
-        for planned, _, _ in plan:
-            _check_file(planned, db_path)
-        begin_action(f"Move {old} to {new} ({concept_id})", db_path)
-        save_concept(
-            {**row, **fields},
-            body,
-            kyo_links=links,
-            db_path=db_path,
-            _refresh=False,
-            _move_to=new,
-        )
-        for concept_dict, other_body, other_links in plan:
-            save_concept(
-                concept_dict,
-                other_body,
-                kyo_links=other_links,
-                db_path=db_path,
-                _refresh=False,
+        titles = _titles(rows)
+        titles[new] = titles.pop(old)
+        operations = []
+        for item, text, refs in [({**row, **fields}, body, links), *plan]:
+            _check_file(item, db_path)
+            destination = new if item["id"] == concept_id else item["bundle_path"]
+            content = render_concept(
+                OKFConcept.model_validate(item), text, refs, destination, titles
             )
+            operations.append(
+                [
+                    destination,
+                    None if destination == new else item["file_stamp"]["sha256"],
+                    content,
+                ]
+            )
+        operations.append([old, row["file_stamp"]["sha256"], None])
+        message = f"Move {old} to {new} ({concept_id})"
+        if concept_file(new, db_path).exists():
+            raise ValueError(f"{new}.md is already taken")
+        begin_action(message, db_path)
+        write_file(
+            move_journal(db_path),
+            json.dumps(
+                {"bundle": str(root), "message": message, "operations": operations}
+            ),
+        )
+        refresh(db_path)
         updated = [concept_dict["id"] for concept_dict, _, _ in plan]
         return {"from": old, "to": new, "updated": updated, "skipped": skipped}
 

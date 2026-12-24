@@ -211,3 +211,64 @@ def test_moved_files_attachments_follow_it():
     assert "[spec](../../concept/spec.pdf)" in moved
     assert "![d](../../img/d.png)" in moved
     assert "[web](https://x.test/a.pdf)" in moved and "[top](#top)" in moved
+
+
+@pytest.mark.parametrize("stop_after", [1, 2, 3, 4])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_resume_move_after_each_change(stop_after, tracked, monkeypatch):
+    from kyo_mcp import history
+
+    save("a", "Alpha")
+    for other in ("b", "c"):
+        save(other, other, "[A](alpha.md)")
+    if tracked:
+        history.init(store.history_repository(), store.bundle_dir())
+    count = 0
+
+    def interrupt(fn):
+        def wrapped(file, *args):
+            nonlocal count
+            fn(file, *args)
+            if file.suffix == ".md":
+                count += 1
+                if count == stop_after:
+                    raise OSError("interrupted")
+
+        return wrapped
+
+    with monkeypatch.context() as patch:
+        for name in ("write_file", "remove_file"):
+            patch.setattr(store, name, interrupt(getattr(store, name)))
+        with pytest.raises(OSError, match="interrupted"):
+            store.move_concept("a", "concept/new")
+    db.close_connections()
+    store.refresh()
+    assert not store.move_journal().exists()
+    assert path_of("a") == "concept/new"
+    assert not store.concept_file("concept/alpha").exists()
+    assert all("new.md" in text_of(i) for i in ("b", "c"))
+    assert len(db.query_catalog()) == 3
+    if tracked:
+        assert len(history.log(store.history_repository(), store.bundle_dir())) == 2
+
+
+def test_intervening_edit_pauses_move(monkeypatch):
+    save("a", "Alpha")
+    save("b", "Beta", "[A](alpha.md)")
+    file = store.concept_file(path_of("b"))
+    original = file.read_bytes()
+    with monkeypatch.context() as patch:
+
+        def stop(*args):
+            raise OSError("stop")
+
+        patch.setattr(store, "remove_file", stop)
+        with pytest.raises(OSError):
+            store.move_concept("a", "concept/new")
+    file.write_bytes(b"outside edit")
+    with pytest.raises(store.InterruptedMove):
+        store.refresh()
+    assert file.read_bytes() == b"outside edit"
+    file.write_bytes(original)
+    store.refresh()
+    assert "new.md" in text_of("b")
