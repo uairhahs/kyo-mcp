@@ -61,6 +61,7 @@ import sys
 from typing import Any
 
 from kyo_mcp import store
+from kyo_mcp.bundle_format import replace_once, select_sections
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
@@ -158,6 +159,12 @@ def cmd_get_concept(args: argparse.Namespace) -> Any:
     if not concept:
         raise CommandError(f"Concept {args.concept_id} not found")
     concept["revision"] = concept["file_stamp"]["sha256"]
+    if args.section:
+        concept["body_text"], omitted = select_sections(
+            args.concept_id, concept.get("body_text") or "", args.section
+        )
+        concept["partial"] = True
+        concept["omitted_sections"] = omitted
     return concept
 
 
@@ -235,6 +242,38 @@ def cmd_update_concept(args: argparse.Namespace) -> Any:
 
 def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
     changes: dict[str, Any] = {}
+    if args.old_text is not None or args.new_text is not None:
+        if (
+            args.content is not None
+            or not args.old_text
+            or args.new_text is None
+            or args.old_text == args.new_text
+        ):
+            raise CommandError(
+                "Pass distinct --old-text and --new-text together without --content"
+            )
+        args.content = replace_once(
+            args.concept_id,
+            current.get("body_text") or "",
+            args.old_text,
+            args.new_text,
+        )
+    if args.add_tag or args.remove_tag:
+        if (
+            args.clear_tags
+            or args.tag
+            or set(args.add_tag).intersection(args.remove_tag)
+        ):
+            raise CommandError(
+                "Use separate --add-tag and --remove-tag values without --tag or --clear-tags"
+            )
+        tags = current.get("tags") or []
+        updated_tags = [tag for tag in tags if tag not in args.remove_tag]
+        for tag in args.add_tag:
+            if tag not in updated_tags:
+                updated_tags.append(tag)
+        if tags != updated_tags:
+            changes["tags"] = updated_tags
     if args.title is not None:
         changes["title"] = args.title
     if args.summary is not None:
@@ -262,6 +301,12 @@ def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
     elif args.source is not None:
         changes["sources"] = _parse_sources(args.source)
     if not changes and args.content is None and not args.conflicts_settled:
+        if args.add_tag or args.remove_tag:
+            return {
+                "updated": False,
+                "concept_id": args.concept_id,
+                "title": current.get("title"),
+            }
         raise CommandError("Nothing to update: pass at least one field")
     if args.content is not None or {"title", "description", "type"} & set(changes):
         changes["generated"] = {"by": GENERATOR, "at": now_iso()}
@@ -843,6 +888,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = subparsers.add_parser("get_concept")
     p.add_argument("concept_id")
+    p.add_argument("--section", action="append", help="Read a heading (repeatable)")
     p.set_defaults(func=cmd_get_concept)
 
     p = subparsers.add_parser("create_concept")
@@ -874,6 +920,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("concept_id")
     p.add_argument("--title", default=None)
     p.add_argument("--summary", "--description", dest="summary", default=None)
+    p.add_argument("--old-text", help="Unique passage to replace")
+    p.add_argument("--new-text", help="Replacement, empty to remove")
+    p.add_argument("--add-tag", action="append", default=[])
+    p.add_argument("--remove-tag", action="append", default=[])
     p.add_argument("--expected-revision", help="Require this file revision")
     p.add_argument("--content", "--body", dest="content", default=None)
     p.add_argument("--type", default=None)
