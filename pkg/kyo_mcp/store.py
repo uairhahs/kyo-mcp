@@ -721,13 +721,18 @@ def refresh(
             stamp = (row or {}).get("file_stamp") or {}
             stat = file.stat()
             if (
-                stamp.get("mtime_ns") == stat.st_mtime_ns
+                (row or {}).get("revision")
+                and stamp.get("mtime_ns") == stat.st_mtime_ns
                 and stamp.get("size") == stat.st_size
             ):
                 report["unchanged"] += 1
                 continue
             data = file.read_bytes()
-            if row and stamp.get("sha256") == hashlib.sha256(data).hexdigest():
+            if (
+                row
+                and row.get("revision")
+                and stamp.get("sha256") == hashlib.sha256(data).hexdigest()
+            ):
                 db.update_index_metadata(
                     row["id"], {db.FILE_STAMP_KEY: _stamp(file, data)}, db_path=db_path
                 )
@@ -901,8 +906,13 @@ def _check_file(row: Dict[str, Any], db_path: Optional[Path]) -> None:
     stamp = row.get("file_stamp")
     if stamp:
         file = concept_file(row["bundle_path"], db_path)
-        if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != stamp["sha256"]:
-            raise ValueError(f"{file} differs from the index. Finish editing and refresh before retrying.")
+        if (
+            not file.is_file()
+            or hashlib.sha256(file.read_bytes()).hexdigest() != stamp["sha256"]
+        ):
+            raise ValueError(
+                f"{file} differs from the index. Finish editing and refresh before retrying."
+            )
 
 
 def check_delete(concept_id: str, db_path: Optional[Path] = None) -> None:
@@ -913,8 +923,11 @@ def check_delete(concept_id: str, db_path: Optional[Path] = None) -> None:
             return
         _check_file(target, db_path)
         for row in db.query_catalog(db_path=db_path, include_body=False):
-            if any(resolve_link(link["target"], row["bundle_path"]) == target["bundle_path"]
-                   for link in normalized_links(row.get("file_links"))):
+            if any(
+                resolve_link(link["target"], row["bundle_path"])
+                == target["bundle_path"]
+                for link in normalized_links(row.get("file_links"))
+            ):
                 _check_file(row, db_path)
 
 
@@ -1259,7 +1272,11 @@ def settle_conflicts(
 
 
 def verify_concept(
-    concept_id: str, event: Dict[str, Any], db_path: Optional[Path] = None
+    concept_id: str,
+    event: Dict[str, Any],
+    db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> bool:
     """Record a human verification event (§5.2). `by` may be given bare
     ("alice") or already prefixed ("human:alice")."""
@@ -1269,7 +1286,12 @@ def verify_concept(
         if current is None:
             return False
         actor = str(event.get("by", "")).removeprefix("human:")
-        entry = {**event, "by": f"human:{actor}"}
+        revision = current.get("revision")
+        if expected_revision is not None and revision != expected_revision:
+            raise ValueError(
+                "The concept changed during review. Read it again before confirming."
+            )
+        entry = {**event, "by": f"human:{actor}", "x-kyo-revision": revision}
         begin_action(f"Review {current.get('title')} ({concept_id})", db_path)
         save_concept({**current, "verified": [entry]}, db_path=db_path, _refresh=False)
         return True

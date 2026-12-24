@@ -129,13 +129,15 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         results = [
             r
             for r in results
-            if trust_tier(r.get("verified"), r.get("generated")) != "Unverified"
+            if trust_tier(r.get("verified"), r.get("generated"), r.get("revision"))
+            != "Unverified"
         ]
     if args.trust_tier:
         results = [
             r
             for r in results
-            if trust_tier(r.get("verified"), r.get("generated")) == args.trust_tier
+            if trust_tier(r.get("verified"), r.get("generated"), r.get("revision"))
+            == args.trust_tier
         ]
     if args.stale_only:
         results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
@@ -376,13 +378,13 @@ def cmd_trust_status(args: argparse.Namespace) -> Any:
         raise CommandError(f"Concept {args.concept_id} not found")
     generated = r.get("generated") or {}
     verified = r.get("verified") or []
-    current = current_verifications(verified, generated)
+    current = current_verifications(verified, generated, r.get("revision"))
     earlier = [v for v in current_verifications(verified) if v not in current]
     status = r.get("status", "stable")
     return {
         "concept_id": args.concept_id,
         "title": r.get("title"),
-        "trust_tier": trust_tier(verified, generated),
+        "trust_tier": trust_tier(verified, generated, r.get("revision")),
         "status": status,
         "known_status": status in STATUSES,
         "is_current": is_current_status(status),
@@ -452,7 +454,13 @@ def cmd_review(args: argparse.Namespace) -> Any:
             if entry["reason"] == "changed"
             else "never reviewed"
         )
-        text = store.read_concept_file(entry["id"]) or ""
+        with store.locked():
+            store.refresh()
+            snapshot = get_concept_by_id(entry["id"])
+            if not snapshot:
+                skipped.append(entry["id"])
+                continue
+            text = store.read_concept_file(entry["id"]) or ""
         lines = text.splitlines()
         _say(f"\n[{n}/{len(batch)}] {entry['title']}")
         _say(f"{entry['id']} | {entry['type']} | {why} | {entry['inbound']} link(s) in")
@@ -469,7 +477,18 @@ def cmd_review(args: argparse.Namespace) -> Any:
                 continue
             break
         if answer in ("y", "yes"):
-            store.verify_concept(entry["id"], {"by": actor, "at": now_iso()})
+            try:
+                saved = store.verify_concept(
+                    entry["id"],
+                    {"by": actor, "at": now_iso()},
+                    expected_revision=snapshot["revision"],
+                )
+            except ValueError as exc:
+                _say(str(exc))
+                saved = False
+            if not saved:
+                skipped.append(entry["id"])
+                continue
             reviewed.append(entry["id"])
             _say(f"Recorded: reviewed by human:{actor}.")
         elif answer in ("q", "quit"):

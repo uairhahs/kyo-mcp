@@ -130,7 +130,7 @@ def lint_catalogue(
             add("stale", row, f"stale after {row.get('stale_after')}")
         verified, generated = row.get("verified"), row.get("generated")
         if current_verifications(verified) and not current_verifications(
-            verified, generated
+            verified, generated, row.get("revision")
         ):
             add(
                 "review_outdated",
@@ -148,7 +148,7 @@ def lint_catalogue(
             add("no_description", row)
         if not [s for s in row.get("sources") or [] if s.get("resource")]:
             add("no_sources", row)
-        if trust_tier(verified, generated) == "Unverified":
+        if trust_tier(verified, generated, row.get("revision")) == "Unverified":
             add("unverified", row)
 
     for row, twin in _duplicates(rows):

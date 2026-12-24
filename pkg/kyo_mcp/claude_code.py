@@ -365,7 +365,7 @@ def _project_root(cwd: Path) -> Path:
 
 def _format_concept_line(row: Dict[str, Any]) -> str:
     badges: List[str] = []
-    tier = trust_tier(row.get("verified"), row.get("generated"))
+    tier = trust_tier(row.get("verified"), row.get("generated"), row.get("revision"))
     if tier != "Unverified":
         badges.append(f"[{tier}]")
     if freshness(row.get("stale_after")) != "fresh":
