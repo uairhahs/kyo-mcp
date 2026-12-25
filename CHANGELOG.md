@@ -11,6 +11,8 @@
   that depend on one, with the path that connects them.
 - `d` in `kyo-cli review` shows what changed since the last human review, when
   the local history has the reviewed text.
+- `kyo-cli search_concepts --explain` and `explain` in `search_knowledge` say
+  why each result matched, and which retired concept it replaces.
 - `kyo-cli edit ID` opens a concept's file in `$VISUAL` or `$EDITOR` and
   indexes it when the editor closes.
 - `--content-file PATH` in `kyo-cli create_concept` and `update_concept` reads

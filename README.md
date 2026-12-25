@@ -482,6 +482,10 @@ For concurrent editing, pass the revision from a Markdown or section read as
 from `get_concept` and `update_concept --expected-revision`. A changed file
 causes a conflict. Read it again before retrying.
 
+`search_concepts --explain` (`explain` in `search_knowledge`) says which
+words matched in which fields, which weren't found, and, with
+`--current-only`, which retired note a result replaces.
+
 `kyo-cli edit ID` opens a note's own Markdown file in `$VISUAL`, or else
 `$EDITOR`, and indexes it when the editor closes. If the result can't be
 read, Kyo says why and leaves your text in the file. An editor that returns
@@ -498,6 +502,7 @@ harnesses.
 ```text
 search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
+                        [--explain]
 stats [--tag-limit N]
 doctor
 briefing PROJECT [--budget CHARACTERS] [--include-global]
