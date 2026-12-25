@@ -423,7 +423,12 @@ def _without_secrets(
 
 
 class _Moved(Exception):
-    """The bundle or the remote changed during a sync: start over."""
+    """The bundle or the remote changed during a sync: start over.
+    `applied` says whether the merge was already written to the bundle."""
+
+    def __init__(self, applied: bool = False) -> None:
+        super().__init__()
+        self.applied = applied
 
 
 def _future_dates(files: Files) -> List[str]:
@@ -508,6 +513,38 @@ def _changes(before: Files, after: Files) -> Dict[str, Any]:
     }
 
 
+# Settings that decide how git reaches a remote. Not `remote.*`: the preview
+# adds its own.
+_CONNECTION = re.compile(
+    r"(core\.(sshcommand|askpass|gitproxy)|(credential|http|url|ssh)\..+)"
+)
+
+
+def _copy_connection(live: _Repo, repo: _Repo) -> None:
+    """Give `repo` the connection settings of the live history's own config.
+    Written to the file: an argument could show a token in the process list."""
+
+    def quoted(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+    lines: List[str] = []
+    listed = live.run("config", "--local", "--includes", "--list", "-z")
+    for item in listed.decode("utf-8", "surrogateescape").split("\0"):
+        key, given, value = item.partition("\n")
+        if not _CONNECTION.fullmatch(key):
+            continue
+        section, _, rest = key.partition(".")
+        subsection, _, name = rest.rpartition(".")
+        lines.append(
+            f'[{section} "{quoted(subsection)}"]' if subsection else f"[{section}]"
+        )
+        lines.append(f'\t{name} = "{quoted(value)}"' if given else f"\t{name}")
+    if lines:
+        with (repo.path / "config").open("ab") as config:
+            text = "\n".join(["", *lines, ""])
+            config.write(text.encode("utf-8", "surrogateescape"))
+
+
 def preview(
     db_path: Optional[Path] = None, *, url: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -540,8 +577,9 @@ def preview(
                 # Keep the same ancestry without copying the notes' entire history.
                 repo.path.mkdir()
                 repo.run("init", "--quiet", "--initial-branch=main")
-                (repo.path / "objects/info/alternates").write_text(
-                    (live.path / "objects").as_posix() + "\n", encoding="utf-8"
+                # Bytes: git doesn't accept the "\r\n" text mode writes on Windows.
+                (repo.path / "objects/info/alternates").write_bytes(
+                    f"{(live.path / 'objects').as_posix()}\n".encode()
                 )
                 for ref in ("HEAD", TRACKING):
                     commit = live.commit_id(ref)
@@ -550,6 +588,8 @@ def preview(
                 if repo.commit_id("HEAD"):
                     repo.run("read-tree", "HEAD")
             history.init(repo.path, repo.bundle)
+            if live.path.is_dir():
+                _copy_connection(live, repo)
             head = repo.commit_id("HEAD")
         repo.run("remote", "add", REMOTE, url)
         remote = _fetch(repo)
@@ -615,7 +655,7 @@ def _attempt(
                 r"rejected|fetch first|non-fast-forward|cannot lock ref", error
             ):
                 if not re.search(r"hook declined|protected|denied", error):
-                    raise _Moved
+                    raise _Moved(applied=target != head)
             raise SyncError(f"can't push: {error}")
         repo.run("update-ref", TRACKING, outgoing)
         pushed = True
@@ -654,7 +694,11 @@ def sync_now(
                         repo, _join, allow_mass_removal, allow_secrets, expected
                     )
                     break
-                except _Moved:
+                except _Moved as moved:
+                    if moved.applied:
+                        # The previewed merge is in the bundle, so its token
+                        # can't match again. Finish as an ordinary sync.
+                        expected = None
                     time.sleep(0.2 * attempt)
             else:
                 raise SyncError(

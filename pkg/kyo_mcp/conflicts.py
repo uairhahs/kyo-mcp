@@ -68,7 +68,16 @@ def resolve(
                 passage = entry["kept"]
                 if not passage or not isinstance(value, str):
                     raise ValueError("Inspect this passage manually.")
-                body = replace_once(node_id, body, passage, value)
+                # The merge records whole lines, ending in a newline that the
+                # body's last line may not have. Text for it is a line too.
+                ends = body.endswith("\n")
+                if value and passage.endswith("\n") and not value.endswith("\n"):
+                    value += "\n"
+                body = replace_once(
+                    node_id, body if ends else f"{body}\n", passage, value
+                )
+                if not ends:
+                    body = body.removesuffix("\n")
                 if not body:
                     raise ValueError(
                         "This would empty the body. Supply replacement text."

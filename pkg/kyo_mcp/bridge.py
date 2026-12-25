@@ -489,7 +489,13 @@ class BridgeLayer:
                 "created_at": concept.generated.at if concept.generated else None,
             }
             new_hash = _content_hash(json.dumps([content, metadata], sort_keys=True))
-            if get_sync_hash(node_id, "mnemosyne", db_path=self.db_path) == new_hash:
+            synced_hash = get_sync_hash(node_id, "mnemosyne", db_path=self.db_path)
+            if synced_hash == _content_hash(content):
+                # Synced by 0.3.13 or older, which hashed the content alone.
+                # Storing it again would replace every memory on upgrading.
+                set_sync_hash(node_id, "mnemosyne", new_hash, db_path=self.db_path)
+                synced_hash = new_hash
+            if synced_hash == new_hash:
                 logger.info(f"Skipping {node_id}: unchanged since last Mnemosyne sync")
                 return True
 

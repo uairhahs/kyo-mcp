@@ -119,13 +119,13 @@ def test_a_failed_action_is_not_committed_as_done(repo, monkeypatch):
     add("kyo-b", "B", body="[a](a.md)\n")
     real, calls = store.write_file, []
 
-    def fail_second(file, content):
+    def fail_midway(file, content):  # after the plan and the moved file
         calls.append(file)
-        if len(calls) == 2:
+        if len(calls) == 3:
             raise OSError("disk full")
         real(file, content)
 
-    monkeypatch.setattr(store, "write_file", fail_second)
+    monkeypatch.setattr(store, "write_file", fail_midway)
     with pytest.raises(OSError, match="disk full"):
         store.move_concept("kyo-a", "x/a")
     monkeypatch.setattr(store, "write_file", real)

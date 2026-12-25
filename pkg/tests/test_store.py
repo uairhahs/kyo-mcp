@@ -522,3 +522,29 @@ def test_draft_blocks_update_link_and_delete():
         store.delete_concept("b")
     assert file.read_text() == draft
     assert file_of("b").exists()
+
+
+def test_upgrade_adds_revisions_without_touching_recency():
+    import json
+
+    for n in range(3):
+        store.save_concept(
+            {"id": f"old-{n}", "type": "t", "title": f"Old {n}"}, "x\n", create=True
+        )
+    before = {r["id"]: r["revision"] for r in db.query_catalog()}
+    conn = db.get_connection()
+    with conn:
+        for n in range(3):
+            row = conn.execute(
+                "SELECT metadata FROM knowledge_concepts WHERE id = ?", (f"old-{n}",)
+            ).fetchone()
+            metadata = json.loads(row["metadata"])
+            del metadata[db.REVISION_KEY]
+            conn.execute(
+                "UPDATE knowledge_concepts SET metadata = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(metadata), f"2020-01-0{n + 1} 00:00:00", f"old-{n}"),
+            )
+    assert store.refresh()["unchanged"] == 3
+    rows = db.query_catalog()
+    assert [r["id"] for r in rows] == ["old-2", "old-1", "old-0"]
+    assert {r["id"]: r["revision"] for r in rows} == before
