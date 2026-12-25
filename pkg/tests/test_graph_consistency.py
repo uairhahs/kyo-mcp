@@ -33,3 +33,45 @@ def test_graph_reflects_writes_without_restart():
     assert graph.nodes["node-a"]["type"] == "concept"
     relations = {d["type"] for d in graph.get_edge_data("node-a", "node-b").values()}
     assert relations == {"references", "derives_from"}
+
+
+async def test_impact_follows_dependencies_only_once(capsys):
+    import json
+
+    from kyo_mcp import store
+    from kyo_mcp.cli import run
+    from kyo_mcp.graph import dependency_impact
+    from kyo_mcp.mcp_server import get_dependency_impact
+
+    for name in ["base", "a", "b", "shared", "ref", "retired"]:
+        store.save_concept(
+            {
+                "id": name,
+                "type": "concept",
+                "title": name,
+                "status": "deprecated" if name in ("base", "retired") else "stable",
+                "stale_after": "2000-01-01",
+            }
+        )
+    for source, target in [
+        ("a", "base"),
+        ("b", "base"),
+        ("shared", "a"),
+        ("shared", "b"),
+        ("base", "shared"),
+        ("retired", "base"),
+    ]:
+        store.add_link(source, target, "depends_on")
+    store.add_link("ref", "base", "references")
+    result = dependency_impact("base")
+    assert result["stale"] and result["total"] == 3
+    assert [d["id"] for d in result["dependants"]] == ["a", "b", "shared"]
+    assert result["dependants"][-1]["path"] == [
+        {"from": "shared", "relation": "depends_on", "to": "a"},
+        {"from": "a", "relation": "depends_on", "to": "base"},
+    ]
+    assert dependency_impact("base", depth=1)["total"] == 2
+    assert dependency_impact("base", relations=["references"])["total"] == 1
+    assert await run(["impact", "base"]) == 0
+    assert json.loads(capsys.readouterr().out) == result
+    assert json.loads(await get_dependency_impact("base")) == result

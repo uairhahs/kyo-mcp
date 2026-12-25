@@ -1599,6 +1599,26 @@ async def get_project_briefing(
         raise ToolError(str(exc)) from exc
 
 
+@kyo_tool(title="Trace dependency impact", read_only=True)
+async def get_dependency_impact(
+    node_id: str,
+    depth: Annotated[int, Field(ge=1, le=8)] = 3,
+    relations: Optional[List[str]] = None,
+    limit: Annotated[int, Field(ge=1, le=500)] = 50,
+) -> str:
+    """List current notes that depend on this node, including one shortest path each. Follows depends_on and derives_from by default."""
+    import json
+
+    from kyo_mcp.graph import dependency_impact
+
+    try:
+        return json.dumps(
+            dependency_impact(node_id, depth, relations, limit), ensure_ascii=False
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True

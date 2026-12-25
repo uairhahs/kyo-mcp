@@ -395,6 +395,11 @@ lookup when a tag has no matches.
 
 **Graph**
 
+Use `get_dependency_impact` or `kyo-cli impact ID` to find current notes
+that depend on a changed fact. Each result includes a shortest path back
+to the source. By default the search follows incoming `depends_on` and
+`derives_from` links up to three hops, including through retired notes.
+
 | Tool               | What it does                                  |
 | ------------------ | --------------------------------------------- |
 | `link_kyo_nodes`   | Add a typed, directed link                    |
@@ -476,6 +481,7 @@ search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
 stats [--tag-limit N]
 doctor
 briefing PROJECT [--budget CHARACTERS] [--include-global]
+impact ID [--depth N] [--relation NAME ...] [--limit N]
 conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]

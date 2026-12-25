@@ -157,6 +157,12 @@ def cmd_conflicts(args: argparse.Namespace) -> Any:
     )
 
 
+def cmd_impact(args: argparse.Namespace) -> Any:
+    from kyo_mcp.graph import dependency_impact
+
+    return dependency_impact(args.node_id, args.depth, args.relation, args.limit)
+
+
 def cmd_briefing(args: argparse.Namespace) -> str:
     from kyo_mcp.briefing import briefing
 
@@ -938,6 +944,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--budget", type=int, default=4000, help="Maximum characters")
     p.add_argument("--include-global", action="store_true")
     p.set_defaults(func=cmd_briefing)
+    p = subparsers.add_parser("impact", help="Trace incoming dependencies")
+    p.add_argument("node_id")
+    p.add_argument("--depth", type=int, default=3)
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument(
+        "--relation", action="append", help="Relation to follow (repeatable)"
+    )
+    p.set_defaults(func=cmd_impact)
     p = subparsers.add_parser(
         "conflicts", help="List sync conflicts or settle one by number"
     )
