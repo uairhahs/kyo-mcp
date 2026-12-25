@@ -7,6 +7,7 @@ Usage:
 Commands:
     search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                             [--status S] [--trust-tier T] [--stale-only] [--current-only]
+                            [--explain]
     query_catalog <query> [...]                           (alias of search_concepts)
     stats [--tag-limit N]
     get_concept <concept_id>
@@ -70,6 +71,7 @@ from kyo_mcp.bundle_format import replace_once, select_sections
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
+    explain_matches,
     first_matches,
     get_concept_by_id,
     get_links,
@@ -123,7 +125,12 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         for row in results:
             final = store.resolve_superseded(row, by_path)
             if final is not row:
-                final = {**final, "partial_match": row["partial_match"]}
+                old = {"id": row["id"], "title": row["title"]} if args.explain else None
+                final = {
+                    **final,
+                    "partial_match": row["partial_match"],
+                    **({"replaces": old} if old else {}),
+                }
             if is_current_status(final.get("status")) and all(
                 final["id"] != r["id"] for r in current
             ):
@@ -147,7 +154,10 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         ]
     if args.stale_only:
         results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
-    return first_matches(results, args.limit if args.limit > 0 else None)
+    shown = first_matches(results, args.limit if args.limit > 0 else None)
+    if args.explain:
+        explain_matches(shown, query)
+    return shown
 
 
 def cmd_conflicts(args: argparse.Namespace) -> Any:
@@ -1001,6 +1011,11 @@ def build_parser() -> argparse.ArgumentParser:
             "--current-only",
             action="store_true",
             help="Current knowledge only, following superseded_by",
+        )
+        p.add_argument(
+            "--explain",
+            action="store_true",
+            help="Say which words matched in which fields, and what a result replaces",
         )
         p.set_defaults(func=cmd_search_concepts)
 

@@ -40,6 +40,7 @@ from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
+    explain_matches,
     first_matches,
     get_concept_by_id,
     get_links,
@@ -718,6 +719,24 @@ async def get_neighborhood(
     return "\n".join(lines)
 
 
+def _why(row: Dict[str, Any]) -> str:
+    """One line on why a search returned `row` (database.explain_matches)."""
+    explained = row["explain"]
+    parts = [explained["match"]]
+    if explained["fields"]:
+        parts[0] += ": " + ", ".join(
+            f"{field} ({' '.join(words)})"
+            for field, words in explained["fields"].items()
+        )
+    if explained["unmatched"]:
+        parts.append(f"not found: {' '.join(explained['unmatched'])}")
+    if old := row.get("replaces"):
+        parts.append(
+            f"matched as **{old['title']}** (`{old['id']}`), which it replaces"
+        )
+    return "; ".join(parts)
+
+
 @kyo_tool(title="Search the catalogue", read_only=True)
 async def search_knowledge(
     search_term: str = "",
@@ -730,6 +749,7 @@ async def search_knowledge(
     trust_tier: Optional[TrustTier] = None,
     stale_only: bool = False,
     query: str = "",
+    explain: bool = False,
 ) -> str:
     """Full-text search across node titles, descriptions, tags, and bodies,
     ranked by weighted BM25 relevance (title > description > tags > body).
@@ -758,7 +778,9 @@ async def search_knowledge(
     body, a short highlighted match snippet. The answer starts with the total
     number of matches, before `limit`; partial matches are counted apart.
     A large node also shows its size and the sections that matched, which
-    get_kyo_node can read alone (`sections`)."""
+    get_kyo_node can read alone (`sections`). With `explain`, each result
+    also says which words matched in which fields, and which deprecated node
+    it replaces."""
     search_term = search_term or query
     matches = query_catalog(
         type_filter=concept_type if concept_type != "all" else None,
@@ -783,7 +805,11 @@ async def search_knowledge(
             final = _superseded(row, by_path, root_fallback=fallback)
             if final is not row:
                 replaced += 1
-                final = {**final, "partial_match": row["partial_match"]}
+                final = {
+                    **final,
+                    "partial_match": row["partial_match"],
+                    "replaces": {"id": row["id"], "title": row["title"]},
+                }
             if _is_current(final) and all(final["id"] != r["id"] for r in current):
                 current.append(final)
         matches = current
@@ -797,6 +823,8 @@ async def search_knowledge(
         matches = [r for r in matches if freshness(r.get("stale_after")) != "fresh"]
 
     results = first_matches(matches, max(1, limit))
+    if explain:
+        explain_matches(results, search_term)
     partial = sum(r["partial_match"] for r in matches)
     if partial:
         note = f", and {partial} matching only some of the words{note}"
@@ -832,6 +860,8 @@ async def search_knowledge(
             if headings:
                 output += "; matches in sections: " + "; ".join(headings)
             output += "\n"
+        if explain:
+            output += f"Why: {_why(r)}\n"
         output += "\n"
 
     return output
