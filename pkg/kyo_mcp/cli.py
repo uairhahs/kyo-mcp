@@ -7,15 +7,18 @@ Usage:
 Commands:
     search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                             [--status S] [--trust-tier T] [--stale-only] [--current-only]
+                            [--explain]
     query_catalog <query> [...]                           (alias of search_concepts)
     stats [--tag-limit N]
     get_concept <concept_id>
-    create_concept <label> <summary> [--content TEXT] [--type TYPE] [--tag T]
-                   [--source S] [--status S] [--stale-after D] [--superseded-by ID]
+    create_concept <label> <summary> [--content TEXT | --content-file PATH]
+                   [--type TYPE] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                    [--resource-uri URI]
-    update_concept <concept_id> [--title T] [--summary D] [--content TEXT] [--type T]
+    update_concept <concept_id> [--title T] [--summary D]
+                   [--content TEXT | --content-file PATH] [--type T]
                    [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                    [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
+    edit <concept_id>
     create_link <source_id> <target_id> <link_type>
     delete_link <source_id> <target_id> [--relation REL]  (alias: unlink_concepts)
     get_links <concept_id> [--direction in|out|both]
@@ -45,8 +48,10 @@ Commands:
     sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
     sync run [--pull-every MINUTES] [--on-problem COMMAND]
-    import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
+    import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
+                         [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
+                       [--projects-dir DIR]
                        [--no-maintenance]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
@@ -58,6 +63,7 @@ import asyncio
 import inspect
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from kyo_mcp import store
@@ -65,6 +71,7 @@ from kyo_mcp.bundle_format import replace_once, select_sections
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
+    explain_matches,
     first_matches,
     get_concept_by_id,
     get_links,
@@ -118,7 +125,12 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         for row in results:
             final = store.resolve_superseded(row, by_path)
             if final is not row:
-                final = {**final, "partial_match": row["partial_match"]}
+                old = {"id": row["id"], "title": row["title"]} if args.explain else None
+                final = {
+                    **final,
+                    "partial_match": row["partial_match"],
+                    **({"replaces": old} if old else {}),
+                }
             if is_current_status(final.get("status")) and all(
                 final["id"] != r["id"] for r in current
             ):
@@ -142,7 +154,10 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         ]
     if args.stale_only:
         results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
-    return first_matches(results, args.limit if args.limit > 0 else None)
+    shown = first_matches(results, args.limit if args.limit > 0 else None)
+    if args.explain:
+        explain_matches(shown, query)
+    return shown
 
 
 def cmd_conflicts(args: argparse.Namespace) -> Any:
@@ -155,6 +170,18 @@ def cmd_conflicts(args: argparse.Namespace) -> Any:
         edit=args.edit,
         revision=args.expected_revision,
     )
+
+
+def cmd_impact(args: argparse.Namespace) -> Any:
+    from kyo_mcp.graph import dependency_impact
+
+    return dependency_impact(args.node_id, args.depth, args.relation, args.limit)
+
+
+def cmd_briefing(args: argparse.Namespace) -> str:
+    from kyo_mcp.briefing import briefing
+
+    return briefing(args.project, args.budget, args.include_global)
 
 
 def cmd_doctor(args: argparse.Namespace) -> Any:
@@ -218,8 +245,42 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
     return f"/{replacement['bundle_path']}.md"
 
 
+def _read_content(source: str) -> str:
+    """The body in a file, or on stdin for "-". Kyo gives a concept without
+    a body a default one, so empty input is refused: a command that failed
+    upstream in a pipe must not wipe a note."""
+    name = "stdin" if source == "-" else source
+    try:
+        data = sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+        # Bodies are stored with LF, as they are when read from the bundle.
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    except OSError as e:
+        raise CommandError(f"Can't read {name}: {e.strerror or e}") from e
+    except UnicodeDecodeError as e:
+        raise CommandError(f"{name} is not UTF-8 text") from e
+    if not text.strip():
+        raise CommandError(
+            f"{name} is empty; nothing was written. For the default body, leave "
+            "out --content-file when creating, or update with --content ''"
+        )
+    return text
+
+
+def add_content(p: argparse.ArgumentParser, *names: str) -> None:
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(*names, dest="content", default=None, help="Markdown body")
+    group.add_argument(
+        "--content-file",
+        default=None,
+        metavar="PATH",
+        help="Read the Markdown body from a file, or from stdin with -",
+    )
+
+
 def cmd_create_concept(args: argparse.Namespace) -> Any:
     """Create a new concept."""
+    if args.content_file is not None:
+        args.content = _read_content(args.content_file)
     concept_dict: dict[str, Any] = {
         "id": new_node_id(),
         "type": args.type,
@@ -249,6 +310,9 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:
     """Apply a partial update to an existing concept."""
+    if args.content_file is not None:
+        # Before taking the lock: stdin may be slow to finish.
+        args.content = _read_content(args.content_file)
     with store.locked():
         store.refresh()
         current = get_concept_by_id(args.concept_id)
@@ -268,7 +332,7 @@ def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
             or args.old_text == args.new_text
         ):
             raise CommandError(
-                "Pass distinct --old-text and --new-text together without --content"
+                "Pass distinct --old-text and --new-text together without --content or --content-file"
             )
         args.content = replace_once(
             args.concept_id,
@@ -342,6 +406,15 @@ def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
         "concept_id": args.concept_id,
         "title": updated["title"],
     }
+
+
+def cmd_edit(args: argparse.Namespace) -> Any:
+    """Open a concept's file in $VISUAL or $EDITOR, then index the result."""
+    from kyo_mcp.editor import edit
+
+    if not sys.stdin.isatty():
+        raise CommandError("edit opens your editor, so it needs a terminal")
+    return edit(args.concept_id)
 
 
 def cmd_create_link(args: argparse.Namespace) -> Any:
@@ -547,8 +620,17 @@ def cmd_review(args: argparse.Namespace) -> Any:
             _say(f"... {len(lines) - REVIEW_PREVIEW_LINES} more line(s): f shows them")
         while True:
             answer = _ask(
-                "\nReviewed and correct? [y]es, [s]kip, [f]ull text, [q]uit: "
+                "\nReviewed and correct? [y]es, [s]kip, [d]iff, [f]ull text, [q]uit: "
             )
+            if answer == "d":
+                from kyo_mcp.review import review_diff
+
+                try:
+                    _say(review_diff(snapshot))
+                except ValueError as exc:
+                    _say(f"{exc} Showing the full current note.")
+                    _say(text)
+                continue
             if answer == "f":
                 _say(text)
                 continue
@@ -832,6 +914,7 @@ def cmd_import_claude_memory(args: argparse.Namespace) -> Any:
         project=args.project,
         dry_run=args.dry_run,
         update=args.update,
+        projects_dir=args.projects_dir,
     )
 
 
@@ -851,6 +934,7 @@ def run_hook(args: argparse.Namespace) -> int:
                 limit=args.limit,
                 include_global=not args.no_global,
                 maintenance=not args.no_maintenance,
+                projects_dir=args.projects_dir,
             )
         )
     except Exception as e:
@@ -885,6 +969,17 @@ def cmd_validate_bundle(args: argparse.Namespace) -> Any:
     return result
 
 
+def add_projects_dir(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--projects-dir",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Folder projects live in, for their tags (repeatable; default: "
+        "KYO_PROJECTS_DIR, else ~/Projects)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Kyo CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -917,6 +1012,11 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Current knowledge only, following superseded_by",
         )
+        p.add_argument(
+            "--explain",
+            action="store_true",
+            help="Say which words matched in which fields, and what a result replaces",
+        )
         p.set_defaults(func=cmd_search_concepts)
 
     p = subparsers.add_parser(
@@ -927,6 +1027,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_stats)
     p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
     p.set_defaults(func=cmd_doctor)
+    p = subparsers.add_parser("briefing", help="Summarize an exact project tag")
+    p.add_argument("project")
+    p.add_argument("--budget", type=int, default=4000, help="Maximum characters")
+    p.add_argument("--include-global", action="store_true")
+    p.set_defaults(func=cmd_briefing)
+    p = subparsers.add_parser("impact", help="Trace incoming dependencies")
+    p.add_argument("node_id")
+    p.add_argument("--depth", type=int, default=3)
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument(
+        "--relation", action="append", help="Relation to follow (repeatable)"
+    )
+    p.set_defaults(func=cmd_impact)
     p = subparsers.add_parser(
         "conflicts", help="List sync conflicts or settle one by number"
     )
@@ -945,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("create_concept")
     p.add_argument("label")
     p.add_argument("summary")
-    p.add_argument("--content", default=None, help="Markdown body")
+    add_content(p, "--content")
     p.add_argument("--type", default="concept")
     p.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
     p.add_argument(
@@ -976,7 +1089,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add-tag", action="append", default=[])
     p.add_argument("--remove-tag", action="append", default=[])
     p.add_argument("--expected-revision", help="Require this file revision")
-    p.add_argument("--content", "--body", dest="content", default=None)
+    add_content(p, "--content", "--body")
     p.add_argument("--type", default=None)
     p.add_argument("--tag", action="append", default=None, help="Replace tags")
     p.add_argument("--clear-tags", action="store_true", help="Remove all tags")
@@ -1003,6 +1116,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Remove the x-kyo-conflicts a sync merge left",
     )
     p.set_defaults(func=cmd_update_concept)
+
+    p = subparsers.add_parser(
+        "edit", help="Open a concept's file in $VISUAL or $EDITOR"
+    )
+    p.add_argument("concept_id")
+    p.set_defaults(func=cmd_edit)
 
     p = subparsers.add_parser("create_link")
     p.add_argument("source_id")
@@ -1274,6 +1393,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Update already-imported concepts whose memory file changed",
     )
+    add_projects_dir(p)
     p.set_defaults(func=cmd_import_claude_memory)
 
     p = subparsers.add_parser("hook", help="Claude Code hooks")
@@ -1294,6 +1414,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit the line on upkeep that is waiting",
     )
+    add_projects_dir(p)
     p.set_defaults(func=run_hook)
 
     p = subparsers.add_parser("trigger_reflection")

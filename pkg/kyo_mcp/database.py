@@ -809,6 +809,48 @@ def first_matches(
     return (full + partial[:room])[:limit]
 
 
+_SEARCH_FIELDS = {
+    "title": "title",
+    "description": "description",
+    "tags": "tags",
+    "body_text": "body",
+}
+
+
+def explain_matches(
+    rows: List[Dict[str, Any]], search_term: str, db_path: Optional[Path] = None
+) -> None:
+    """Give each row `explain`: which words matched in which fields, and
+    which matched nowhere. A row standing in for a deprecated concept
+    (`replaces`, with its id) is explained by the concept that matched.
+    Asks the index one word and one field at a time, so stems and prefixes
+    count exactly as they do in the search itself."""
+    connection = get_connection(db_path)
+    terms = list(dict.fromkeys(_fts_terms(search_term)))
+    matched_ids = [(r.get("replaces") or r)["id"] for r in rows]
+    found: Dict[str, Dict[str, List[str]]] = {i: {} for i in matched_ids}
+    marks = ", ".join("?" * len(found))
+    for column, field in _SEARCH_FIELDS.items():
+        for term in terms:
+            hits = connection.execute(
+                "SELECT c.id FROM knowledge_fts f "
+                "JOIN knowledge_concepts c ON c.rowid = f.rowid "
+                f"WHERE knowledge_fts MATCH ? AND c.id IN ({marks})",
+                [f"{column} : {_fts_match([term], match_all=True)}", *found],
+            )
+            for hit in hits:
+                found[hit["id"]].setdefault(field, []).append(term)
+    for row, matched_id in zip(rows, matched_ids, strict=True):
+        fields = found[matched_id]
+        seen = {term for words in fields.values() for term in words}
+        kind = "some words" if row.get("partial_match") else "all words"
+        row["explain"] = {
+            "match": kind if terms else "filters only",
+            "fields": fields,
+            "unmatched": [term for term in terms if term not in seen],
+        }
+
+
 def catalogue_stats(
     tag_limit: int = 50, db_path: Optional[Path] = None
 ) -> Dict[str, Any]:

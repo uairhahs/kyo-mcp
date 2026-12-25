@@ -1,6 +1,7 @@
 """Claude Code integration (kyo_mcp/claude_code.py): importing Claude
 Code's memory folders, and the SessionStart hook."""
 
+import io
 import json
 import re
 
@@ -9,9 +10,9 @@ from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.claude_code import (
     import_memory,
-    project_name,
     session_context,
     session_start_hook,
+    slug_tag,
 )
 from kyo_mcp.cli import run as cli_run
 
@@ -47,18 +48,84 @@ def memory(tmp_path):
     return folder
 
 
-def test_project_name_falls_back_to_the_last_segment():
-    assert project_name("-nowhere-at-all-myproj") == "myproj"
-    assert project_name("d--Projects-MosaicShell") == "MosaicShell"
+def slug_of(folder):
+    return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
 
 
-def test_project_name_decodes_an_existing_directory(tmp_path):
+def test_slug_tag_decodes_an_existing_directory(tmp_path):
     project = tmp_path / "my-app.v2"
     project.mkdir()
-    # As Claude Code names it: C--Users-me-my-app-v2 on Windows, -tmp-...-my-app-v2
-    # elsewhere. resolve() expands Windows short names such as RUNNER~1.
-    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project.resolve()))
-    assert project_name(slug) == "my-app.v2"
+    assert slug_tag(slug_of(project)) == "my-app-v2"
+
+
+def test_slug_tag_of_another_machines_folder():
+    assert slug_tag("d--Projects-Acme-web-app") == "acme-web-app"
+    assert slug_tag("d--Projects-MosaicShell") == "mosaicshell"
+    # The first `Projects` segment: a later one is part of the path.
+    assert slug_tag("d--Projects-acme-projects-site") == "acme-projects-site"
+    assert slug_tag("-nowhere-at-all-myproj") == "myproj"
+    assert slug_tag("-srv-code-Acme-api") == "api"
+    assert slug_tag("-srv-code-Acme-api", ["/srv/code"]) == "acme-api"
+
+
+def test_nested_projects_with_one_name_stay_apart(tmp_path, monkeypatch):
+    """The import and the hook agree on each project's tag."""
+    projects = tmp_path / "Projects"
+    monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
+    folders = []
+    for company in ("Acme", "Globex"):
+        (projects / company / "api" / ".git").mkdir(parents=True)
+        folder = tmp_path / "claude" / slug_of(projects / company / "api") / "memory"
+        folder.mkdir(parents=True)
+        memory_file(folder, "deploys", f"{company} deploys", f"{company} body.")
+        folders.append(folder)
+    report = import_memory(folders)
+    assert [p["project"] for p in report["projects"].values()] == [
+        "acme-api",
+        "globex-api",
+    ]
+    text = session_context(projects / "Acme" / "api", limit=1)
+    assert "`acme-api`" in text and "about acme-api (1 shown" in text
+    assert "Acme deploys" in text and "Globex deploys" not in text
+
+
+def test_hook_lists_path_then_enclosing_then_bare_tags(tmp_path, monkeypatch):
+    projects = tmp_path / "Projects"
+    monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
+    cwd = projects / "acme" / "web-app"
+    (cwd / ".git").mkdir(parents=True)
+    for cid, title, tag in (
+        ("path", "Path fact", "acme-web-app"),
+        ("company", "Company fact", "acme"),
+        ("bare", "Bare name fact", "web-app"),
+        ("other", "Unrelated fact", "torii"),
+    ):
+        store.save_concept(
+            {"id": cid, "type": "concept", "title": title, "tags": [tag]},
+            "Body.",
+            create=True,
+        )
+    text = session_context(cwd)
+    order = [text.index(t) for t in ("Path fact", "Company fact", "Bare name fact")]
+    assert order == sorted(order)
+    assert "Unrelated fact" not in text
+
+
+async def test_projects_dir_flag_sets_the_tag_for_one_run(
+    tmp_path, monkeypatch, capsys
+):
+    project = tmp_path / "work" / "Acme" / "api"
+    (project / ".git").mkdir(parents=True)
+    folder = tmp_path / "claude" / slug_of(project) / "memory"
+    folder.mkdir(parents=True)
+    memory_file(folder, "one", "One fact", "Body.")
+    flag = ["--projects-dir", str(tmp_path / "work")]
+    assert await cli_run(["import_claude_memory", str(folder), *flag]) == 0
+    assert db.query_catalog()[0]["tags"] == ["claude-memory", "acme-api"]
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"cwd": str(project)})))
+    assert await cli_run(["hook", "session-start", *flag]) == 0
+    assert "about acme-api" in capsys.readouterr().out
 
 
 def test_import_creates_typed_tagged_linked_concepts(memory):
@@ -143,7 +210,7 @@ def test_session_context_lists_project_concepts_first(memory, tmp_path):
     assert "Unrelated" not in text and "myproj old" not in text
     assert "do not write memory files" not in text
     replace = session_context(cwd, replace_memory=True)
-    assert "do not write memory files" in replace and "(myproj)" in replace
+    assert "do not write memory files" in replace and "`myproj`" in replace
 
 
 def test_session_start_hook_prints_additional_context(memory, tmp_path):

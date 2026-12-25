@@ -1,6 +1,7 @@
 """Tests for the kyo-cli command, which pi's kyo-memory-manager extension
 drives by parsing its JSON output."""
 
+import io
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -416,3 +417,60 @@ async def test_doctor_reports_mismatch_without_private_data(
     assert {"wrong_bundle", "sync_blocked"} <= codes
     assert not wrong.exists()
     assert "Private" not in json.dumps(out["problems"] + [out["sync"]])
+
+
+def pipe(monkeypatch, data: bytes) -> None:
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+
+@pytest.mark.asyncio
+async def test_content_file_keeps_unicode_and_newlines(capsys, monkeypatch, tmp_path):
+    body = "# 決定\n\nline — é\n\n\n"
+    file = tmp_path / "my body.md"
+    file.write_bytes(body.encode())
+    _, out, _ = await run_cli(
+        capsys, "create_concept", "L", "S", "--content-file", str(file)
+    )
+    _, concept, _ = await run_cli(capsys, "get_concept", out["concept_id"])
+    assert concept["body_text"] == body
+
+    pipe(monkeypatch, b"\xef\xbb\xbffrom\r\nstdin \xe2\x9c\x93\r\n")
+    code, _, _ = await run_cli(
+        capsys, "update_concept", out["concept_id"], "--content-file", "-"
+    )
+    _, concept, _ = await run_cli(capsys, "get_concept", out["concept_id"])
+    assert code == 0 and concept["body_text"] == "from\nstdin ✓\n"
+
+
+@pytest.mark.asyncio
+async def test_content_file_refuses_bad_input_before_writing(
+    capsys, monkeypatch, tmp_path
+):
+    _, out, _ = await run_cli(capsys, "create_concept", "L", "S", "--content", "keep")
+    node_id = out["concept_id"]
+    good = tmp_path / "good.md"
+    good.write_text("new", encoding="utf-8")
+    pipe(monkeypatch, b"")
+    for argv, message in [
+        (["--content-file", "-"], "stdin is empty"),
+        (["--content-file", str(tmp_path / "none.md")], "Can't read"),
+        (["--content-file", str(tmp_path)], "Can't read"),
+        (
+            ["--content-file", str(good), "--old-text", "keep", "--new-text", "x"],
+            "without --content",
+        ),
+    ]:
+        code, _, err = await run_cli(capsys, "update_concept", node_id, *argv)
+        assert code == 1 and message in err["error"]
+    good.write_bytes(b"\xff\xfe")
+    code, _, err = await run_cli(
+        capsys, "create_concept", "Bad", "S", "--content-file", str(good)
+    )
+    assert code == 1 and "not UTF-8" in err["error"]
+    with pytest.raises(SystemExit):
+        await run(["update_concept", node_id, "--content", "", "--content-file", "-"])
+    capsys.readouterr()
+    _, concept, _ = await run_cli(capsys, "get_concept", node_id)
+    assert concept["body_text"] == "keep"
+    _, stats, _ = await run_cli(capsys, "stats")
+    assert stats["concepts"] == 1

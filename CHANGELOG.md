@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.15 (2026-12-25)
+
+### Added
+
+- `kyo-cli briefing PROJECT` and `get_project_briefing` give an agent the
+  current guidance for a project tag, within a character budget and with a
+  count of what was left out.
+- `kyo-cli impact ID` and `get_dependency_impact` list the current concepts
+  that depend on one, with the path that connects them.
+- `d` in `kyo-cli review` shows what changed since the last human review, when
+  the local history has the reviewed text.
+- `kyo-cli search_concepts --explain` and `explain` in `search_knowledge` say
+  why each result matched, and which retired concept it replaces.
+- `kyo-cli edit ID` opens a concept's file in `$VISUAL` or `$EDITOR` and
+  indexes it when the editor closes.
+- `--content-file PATH` in `kyo-cli create_concept` and `update_concept` reads
+  the body from a file, or from stdin with `-`.
+- `--projects-dir` for `import_claude_memory` and `hook session-start`, and
+  `KYO_PROJECTS_DIR`, name the folders projects live in.
+
+### Changed
+
+- A project's tag is its folder's path below the projects folder, so
+  `~/Projects/acme/web-app` is `acme-web-app`, not `web-app`. The SessionStart
+  hook also lists concepts tagged with an enclosing folder (`acme`) and, after
+  them, with the bare folder name. Tags already in the catalogue stay as they
+  are.
+- The SessionStart hook always tells the agent which tag to use for the project,
+  and to tag what holds everywhere `global`.
+- The PyPI page ends with the release's notes.
+
 ## 0.3.14 (2026-12-25)
 
 ### Added

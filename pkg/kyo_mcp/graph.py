@@ -18,7 +18,13 @@ def build_graph(db_path: Optional[Path] = None) -> nx.MultiDiGraph:
     since two nodes can be linked by several relation types."""
     graph = nx.MultiDiGraph()
     for node in query_catalog(db_path=db_path, include_body=False):
-        graph.add_node(node["id"], title=node.get("title"), type=node["type"])
+        graph.add_node(
+            node["id"],
+            title=node.get("title"),
+            type=node["type"],
+            status=node.get("status"),
+            stale_after=node.get("stale_after"),
+        )
     for link in get_all_links(db_path=db_path):
         graph.add_edge(link["source_id"], link["target_id"], type=link["relation_type"])
     return graph
@@ -74,3 +80,45 @@ def neighborhood(
             break
         frontier = reached
     return found
+
+
+def dependency_impact(
+    node_id: str, depth: int = 3, relations: Optional[List[str]] = None, limit: int = 50
+) -> Dict[str, Any]:
+    """Follow incoming dependencies, reporting one shortest path per current dependent."""
+    from kyo_mcp.common import is_stale
+    from kyo_mcp.okf_schema import is_current_status
+
+    if not 1 <= depth <= 8 or not 1 <= limit <= 500:
+        raise ValueError("Use depth 1 to 8 and limit 1 to 500.")
+    allowed = set(["depends_on", "derives_from"] if relations is None else relations)
+    if not allowed or any(not r.strip() for r in allowed):
+        raise ValueError("Supply at least one non-empty relation.")
+    graph = build_graph()
+    if node_id not in graph:
+        raise ValueError(f"Unknown node {node_id}")
+    graph.remove_edges_from(
+        [
+            (a, b, k)
+            for a, b, k, d in graph.edges(keys=True, data=True)
+            if d["type"] not in allowed
+        ]
+    )
+    source = graph.nodes[node_id]
+    paths: Dict[str, List[Dict[str, str]]] = {node_id: []}
+    results = []
+    for hit in neighborhood(graph, node_id, depth, "in"):
+        key = hit["id"]
+        paths[key] = [
+            {"from": key, "relation": hit["relation"], "to": hit["via"]},
+            *paths[hit["via"]],
+        ]
+        if is_current_status(graph.nodes[key]["status"]):
+            results.append({"id": key, "title": hit["title"], "path": paths[key]})
+    return {
+        "source": node_id,
+        "status": source["status"],
+        "stale": is_stale(source["stale_after"]),
+        "total": len(results),
+        "dependants": results[:limit],
+    }
