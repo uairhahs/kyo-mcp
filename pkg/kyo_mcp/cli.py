@@ -45,8 +45,10 @@ Commands:
     sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
     sync run [--pull-every MINUTES] [--on-problem COMMAND]
-    import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
+    import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
+                         [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
+                       [--projects-dir DIR]
                        [--no-maintenance]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
@@ -853,6 +855,7 @@ def cmd_import_claude_memory(args: argparse.Namespace) -> Any:
         project=args.project,
         dry_run=args.dry_run,
         update=args.update,
+        projects_dir=args.projects_dir,
     )
 
 
@@ -872,6 +875,7 @@ def run_hook(args: argparse.Namespace) -> int:
                 limit=args.limit,
                 include_global=not args.no_global,
                 maintenance=not args.no_maintenance,
+                projects_dir=args.projects_dir,
             )
         )
     except Exception as e:
@@ -904,6 +908,17 @@ def cmd_validate_bundle(args: argparse.Namespace) -> Any:
         kind = "finding(s)" if args.strict else "conformance error(s)"
         raise CommandError(f"{len(failures)} {kind}: " + json.dumps(failures))
     return result
+
+
+def add_projects_dir(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--projects-dir",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Folder projects live in, for their tags (repeatable; default: "
+        "KYO_PROJECTS_DIR, else ~/Projects)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1308,6 +1323,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Update already-imported concepts whose memory file changed",
     )
+    add_projects_dir(p)
     p.set_defaults(func=cmd_import_claude_memory)
 
     p = subparsers.add_parser("hook", help="Claude Code hooks")
@@ -1328,6 +1344,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit the line on upkeep that is waiting",
     )
+    add_projects_dir(p)
     p.set_defaults(func=run_hook)
 
     p = subparsers.add_parser("trigger_reflection")
