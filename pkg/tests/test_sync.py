@@ -886,3 +886,108 @@ def test_a_move_merged_with_an_edit_keeps_other_reviews(pair):
     for device in (a, b):
         assert "moved/zero.md" in device.body("linker")
         assert "linker" not in [r["id"] for r in review_queue(device.db)]
+
+
+def test_apply_finishes_after_losing_the_race(pair, monkeypatch):
+    a, b = pair
+    b.edit("kyo-1", "From b.\n")
+    b.sync()
+    a.edit("kyo-0", "From a.\n")
+    b.edit("kyo-2", "Later b.\n")
+    token = sync.preview(a.db)["preview"]
+    real, raced = sync._Repo.network, []
+
+    def network(self, *args):
+        if args[0] == "push" and self.db_path == a.db and not raced:
+            raced.append(1)
+            b.sync()
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    assert a.sync(expected=token)["pushed"] and raced
+    monkeypatch.undo()
+    settle(a, b)
+    assert a.body("kyo-1") == "From b.\n" and a.body("kyo-2") == "Later b.\n"
+
+
+def test_apply_stops_if_the_race_was_lost_before_any_change(pair, monkeypatch):
+    a, b = pair
+    a.edit("kyo-0", "From a.\n")
+    b.edit("kyo-1", "From b.\n")
+    token = sync.preview(a.db)["preview"]
+    files = a.files()
+    real, raced = sync._Repo.network, []
+
+    def network(self, *args):
+        if args[0] == "push" and self.db_path == a.db and not raced:
+            raced.append(1)
+            b.sync()
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    with pytest.raises(sync.SyncBlocked, match="Preview again"):
+        a.sync(expected=token)
+    assert raced and a.files() == files
+
+
+def test_preview_uses_the_connection_settings_of_the_history(pair, monkeypatch):
+    a, _ = pair
+    settings = {
+        "core.sshCommand": 'ssh -i "C:\\keys\\my key" # x',
+        "http.https://git.test/a.b.extraHeader": "X-Test: 1",
+        "url.ssh://git@git.test/.insteadOf": "work:",
+        "credential.helper": "",
+        "remote.other.url": "ignored",
+    }
+    for key, value in settings.items():
+        a.git("config", key, value)
+    seen = {}
+    real = sync._Repo.network
+
+    def network(self, *args):
+        for key in settings:
+            done = history.git(self.path, self.bundle, "config", "--local", key)
+            seen[key] = None if done.returncode else done.stdout.decode()[:-1]
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    sync.preview(a.db)
+    assert seen == {**settings, "remote.other.url": None}
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"choice": "other"}, "Right.\n\nMid.\n\nLeft."),
+        ({"edit": "Both."}, "Right.\n\nMid.\n\nBoth."),
+    ],
+)
+def test_resolve_a_conflict_in_a_last_line_without_a_newline(pair, options, expected):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    start = "Right.\n\nMid.\n\n"
+    a.edit("kyo-0", f"{start}Base.")
+    settle(a, b)
+    a.edit("kyo-0", f"{start}Left.", at="2026-01-01")
+    b.edit("kyo-0", f"{start}Newer.", at="2026-02-01")
+    a.sync()
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    number = next(e["number"] for e in listing["conflicts"] if e["field"] == "body")
+    resolve("kyo-0", number, revision=listing["revision"], db_path=b.db, **options)
+    assert b.body("kyo-0").rstrip("\n") == expected
+
+
+def test_an_edited_passage_stays_a_line_of_its_own(pair):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    a.edit("kyo-0", "Left.\n\nTwo 0.\n", at="2026-01-01")
+    b.edit("kyo-0", "Right.\n\nTwo 0.\n", at="2026-02-01")
+    a.sync()
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    number = next(e["number"] for e in listing["conflicts"] if e["field"] == "body")
+    resolve("kyo-0", number, edit="Both.", revision=listing["revision"], db_path=b.db)
+    assert b.body("kyo-0") == "Both.\n\nTwo 0.\n"
