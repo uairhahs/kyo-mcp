@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `kyo-cli history log --since DATE --tag TAG` lists what changed, one entry
+  for each concept, with renames, moves, retirements and deletions.
+
 ## 0.3.15 (2026-12-25)
 
 ### Added

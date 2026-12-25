@@ -214,6 +214,23 @@ sync pauses. Save your edits separately before restoring the expected
 version and running `kyo-cli refresh`. The temporary plan contains note
 text, so keep it private.
 
+### Catch up after time away
+
+```bash
+kyo-cli history log --since 2026-01-31 --tag acme
+```
+
+This lists each note that changed since then once, however many commits
+touched it, latest first: `created`, `renamed`, `moved`, `retired`,
+`reinstated`, `edited` or `deleted`, with its old title and path. `details`
+means only its tags, links, sources or reviews changed. A tag also finds
+notes that had it and were deleted or lost it. Without `--since`, it covers
+the whole history. To read a deleted note, take the first of its `commits`
+and add `^`: `kyo-cli history show ID --at COMMIT^`.
+
+Changes go by the date they were committed. An edit made on another device,
+or in an editor, may be committed later than it was written.
+
 ### Recover one note
 
 Pick a commit from `kyo-cli history log`. Use the concept ID even if the
@@ -535,7 +552,7 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
-history init | log [--limit N]
+history init | log [--limit N] [--since DATE] [--tag T]
 history show <id> --at COMMIT
 history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
