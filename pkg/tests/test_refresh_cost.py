@@ -54,8 +54,10 @@ def test_a_move_reads_the_notes_that_link_there_not_the_catalogue(benchmark, cou
     }
     assert len(backlinks) == 6  # every tenth note, and note 1
     moved = counter.measure(lambda: store.move_concept(benchmark.HUB, "moved/hub"))
-    assert moved["files"] <= 5 * (len(backlinks) + 1)
-    assert moved["files"] < NOTES
+    # Each is read to check it before the move starts, again right before
+    # it's replaced, and once more to index it.
+    assert moved["files"] == 3 * (len(backlinks) + 1)
+    assert moved["bodies"] == 3  # however many notes link there
     assert reads(counter.measure(benchmark._refresh)) == (0, 0)
 
 

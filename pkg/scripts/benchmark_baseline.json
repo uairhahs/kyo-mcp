@@ -5,78 +5,78 @@
   "results": {
     "1000": {
       "rebuild": {
-        "seconds": 0.6049,
+        "seconds": 0.6264,
         "files": 1000,
         "bodies": 1,
-        "peak_mb": 48.9
+        "peak_mb": 49.1
       },
       "unchanged refresh": {
-        "seconds": 0.0176,
+        "seconds": 0.0168,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 40.7
+        "peak_mb": 40.5
       },
       "search, rare word": {
         "seconds": 0.0003,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 40.2
+        "peak_mb": 39.2
       },
       "search, most match": {
-        "seconds": 0.0496,
+        "seconds": 0.0526,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 43.3
+        "peak_mb": 43.4
       },
       "one edit": {
-        "seconds": 0.0253,
+        "seconds": 0.0305,
         "files": 1,
         "bodies": 1,
-        "peak_mb": 43.6
+        "peak_mb": 44.4
       },
       "move": {
-        "seconds": 0.2233,
-        "files": 505,
-        "bodies": 103,
-        "peak_mb": 55.0
+        "seconds": 0.1969,
+        "files": 303,
+        "bodies": 3,
+        "peak_mb": 52.3
       }
     },
     "10000": {
       "rebuild": {
-        "seconds": 6.8192,
+        "seconds": 6.2067,
         "files": 10000,
         "bodies": 1,
-        "peak_mb": 149.6
+        "peak_mb": 150.7
       },
       "unchanged refresh": {
-        "seconds": 0.2203,
+        "seconds": 0.2419,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 69.9
+        "peak_mb": 69.5
       },
       "search, rare word": {
-        "seconds": 0.0025,
+        "seconds": 0.0024,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 68.8
+        "peak_mb": 68.2
       },
       "search, most match": {
-        "seconds": 0.5285,
+        "seconds": 0.5718,
         "files": 0,
         "bodies": 0,
-        "peak_mb": 85.2
+        "peak_mb": 84.9
       },
       "one edit": {
-        "seconds": 0.286,
+        "seconds": 0.3156,
         "files": 1,
         "bodies": 1,
-        "peak_mb": 99.0
+        "peak_mb": 97.9
       },
       "move": {
-        "seconds": 2.3947,
-        "files": 5005,
-        "bodies": 1003,
-        "peak_mb": 177.2
+        "seconds": 2.5278,
+        "files": 3003,
+        "bodies": 3,
+        "peak_mb": 171.8
       }
     }
   }

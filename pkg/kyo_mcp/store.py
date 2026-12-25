@@ -718,8 +718,11 @@ def _check_writable(path: str, root: Path) -> None:
         raise ValueError(f"{folder} isn't writable, so nothing was moved")
 
 
-def _resume_move(root: Path, db_path: Optional[Path]) -> None:
-    """Replay only unfinished writes. Never replace an intervening edit."""
+def _resume_move(root: Path, db_path: Optional[Path], checked: bool = False) -> None:
+    """Replay only unfinished writes. Never replace an intervening edit.
+
+    `checked` is for a move that has just checked every file itself, and
+    skips doing so again. Each is still read right before it's replaced."""
     journal = move_journal(db_path)
     if not journal.exists():
         return
@@ -747,7 +750,7 @@ def _resume_move(root: Path, db_path: Optional[Path]) -> None:
             )
         return True
 
-    operations = [op for op in pending["operations"] if unfinished(*op)]
+    operations = [op for op in pending["operations"] if checked or unfinished(*op)]
     if (
         len(operations)
         and operations[0][1] is None
@@ -1204,7 +1207,15 @@ def move_concept(
     in letter case (on a case-insensitive file system that is the same
     file), and when the concept's own file doesn't parse."""
     with locked(db_path):
-        refresh(db_path)
+        failed = {error["path"] for error in refresh(db_path)["errors"]}
+
+        def unparsed(path: str) -> bool:
+            """Only files the refresh couldn't index are worth parsing again."""
+            return (
+                f"{path}.md" in failed
+                and _file_identity(concept_file(path, db_path), path) is None
+            )
+
         row = db.get_concept_by_id(concept_id, db_path=db_path)
         if row is None:
             raise KeyError(f"Concept {concept_id} not found")
@@ -1243,7 +1254,7 @@ def move_concept(
                 f"{new} differs from {old} only in letter case, which is the same "
                 "file on a case-insensitive file system; rename it by hand"
             )
-        if _file_identity(concept_file(old, db_path), old) is None:
+        if unparsed(old):
             raise ValueError(
                 f"{old}.md doesn't parse just now; fix it before moving it"
             )
@@ -1294,11 +1305,10 @@ def move_concept(
             changed, other_body, other_links, other_fields = moved(other)
             if not changed:
                 continue
-            if _file_identity(concept_file(path, db_path), path) is None:
+            if unparsed(path):
                 skipped.append(other["id"])
                 continue
-            full = db.get_concept_by_id(other["id"], db_path=db_path) or other
-            plan.append(({**full, **other_fields}, other_body, other_links))
+            plan.append(({**other, **other_fields}, other_body, other_links))
         for concept_dict, _, _ in [({**row, **fields}, body, links), *plan]:
             try:
                 OKFConcept.model_validate(concept_dict)
@@ -1312,7 +1322,6 @@ def move_concept(
         titles[new] = titles.pop(old)
         operations = []
         for item, text, refs in [({**row, **fields}, body, links), *plan]:
-            _check_file(item, db_path)
             destination = new if item["id"] == concept_id else item["bundle_path"]
             _check_writable(destination, root)
             concept = OKFConcept.model_validate(item)
@@ -1336,12 +1345,17 @@ def move_concept(
         if concept_file(new, db_path).exists():
             raise ValueError(f"{new}.md is already taken")
         begin_action(message, db_path)
+        # Last thing before the plan is saved, so an edit made meanwhile
+        # stops the move with nothing changed.
+        for item in [row, *(concept_dict for concept_dict, _, _ in plan)]:
+            _check_file(item, db_path)
         write_file(
             move_journal(db_path),
             json.dumps(
                 {"bundle": str(root), "message": message, "operations": operations}
             ),
         )
+        _resume_move(root, db_path, checked=True)
         refresh(db_path)
         updated = [concept_dict["id"] for concept_dict, _, _ in plan]
         return {"from": old, "to": new, "updated": updated, "skipped": skipped}

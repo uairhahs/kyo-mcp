@@ -7,6 +7,11 @@
 - `kyo-cli history log --since DATE --tag TAG` lists what changed, one entry
   for each concept, with renames, moves, retirements and deletions.
 
+### Changed
+
+- Moving a concept that many others link to is faster. An edit made while the
+  move is being worked out now stops it with nothing changed.
+
 ### Fixed
 
 - The SessionStart hook took a folder with an empty `.git` in it for a
