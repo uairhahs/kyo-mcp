@@ -47,6 +47,11 @@ smoke test (`uv run python scripts/smoke_test.py` in `pkg/`) uses Kyo as a
 person and an agent would, in a throwaway home directory. If your change
 adds a user-facing path, add a step for it there.
 
+If your change touches indexing, search or moves, run
+`uv run python scripts/benchmark.py` in `pkg/`, which takes about half a
+minute. It compares 1,000 and 10,000 made-up notes with a saved baseline.
+Times differ between machines, but the counts of notes read should not grow.
+
 ## AI-assisted contributions
 
 Contributions written with the help of AI tools are welcome, on the same

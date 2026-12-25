@@ -1,0 +1,83 @@
+{
+  "kyo": "0.3.15",
+  "python": "3.13.15",
+  "system": "Linux",
+  "results": {
+    "1000": {
+      "rebuild": {
+        "seconds": 0.6049,
+        "files": 1000,
+        "bodies": 1,
+        "peak_mb": 48.9
+      },
+      "unchanged refresh": {
+        "seconds": 0.0176,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 40.7
+      },
+      "search, rare word": {
+        "seconds": 0.0003,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 40.2
+      },
+      "search, most match": {
+        "seconds": 0.0496,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 43.3
+      },
+      "one edit": {
+        "seconds": 0.0253,
+        "files": 1,
+        "bodies": 1,
+        "peak_mb": 43.6
+      },
+      "move": {
+        "seconds": 0.2233,
+        "files": 505,
+        "bodies": 103,
+        "peak_mb": 55.0
+      }
+    },
+    "10000": {
+      "rebuild": {
+        "seconds": 6.8192,
+        "files": 10000,
+        "bodies": 1,
+        "peak_mb": 149.6
+      },
+      "unchanged refresh": {
+        "seconds": 0.2203,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 69.9
+      },
+      "search, rare word": {
+        "seconds": 0.0025,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 68.8
+      },
+      "search, most match": {
+        "seconds": 0.5285,
+        "files": 0,
+        "bodies": 0,
+        "peak_mb": 85.2
+      },
+      "one edit": {
+        "seconds": 0.286,
+        "files": 1,
+        "bodies": 1,
+        "peak_mb": 99.0
+      },
+      "move": {
+        "seconds": 2.3947,
+        "files": 5005,
+        "bodies": 1003,
+        "peak_mb": 177.2
+      }
+    }
+  }
+}
