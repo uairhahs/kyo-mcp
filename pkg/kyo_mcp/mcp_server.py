@@ -1584,6 +1584,21 @@ async def project_briefing(project: str) -> str:
     )
 
 
+@kyo_tool(title="Briefing for a project tag", read_only=True)
+async def get_project_briefing(
+    project: str,
+    budget: Annotated[int, Field(ge=32)] = 4000,
+    include_global: bool = False,
+) -> str:
+    """Read current guidance for an exact project tag within a character budget. Optionally include global preferences."""
+    from kyo_mcp.briefing import briefing
+
+    try:
+        return briefing(project, budget, include_global)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True

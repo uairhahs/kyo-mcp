@@ -157,6 +157,12 @@ def cmd_conflicts(args: argparse.Namespace) -> Any:
     )
 
 
+def cmd_briefing(args: argparse.Namespace) -> str:
+    from kyo_mcp.briefing import briefing
+
+    return briefing(args.project, args.budget, args.include_global)
+
+
 def cmd_doctor(args: argparse.Namespace) -> Any:
     from kyo_mcp.doctor import diagnose
 
@@ -927,6 +933,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_stats)
     p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
     p.set_defaults(func=cmd_doctor)
+    p = subparsers.add_parser("briefing", help="Summarize an exact project tag")
+    p.add_argument("project")
+    p.add_argument("--budget", type=int, default=4000, help="Maximum characters")
+    p.add_argument("--include-global", action="store_true")
+    p.set_defaults(func=cmd_briefing)
     p = subparsers.add_parser(
         "conflicts", help="List sync conflicts or settle one by number"
     )

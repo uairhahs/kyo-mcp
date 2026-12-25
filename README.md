@@ -376,6 +376,12 @@ not as successful results containing error text.
 
 **Catalogue**
 
+Use `get_project_briefing` or `kyo-cli briefing PROJECT` for an exact
+project tag. The text budget defaults to 4,000 characters, including the
+omitted count. Set `include_global` to include global guidance and user
+preferences. The existing project briefing prompt also supports full-text
+lookup when a tag has no matches.
+
 | Tool                 | What it does                                                                                                                                                   |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`                                                       |
@@ -469,6 +475,7 @@ search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
 doctor
+briefing PROJECT [--budget CHARACTERS] [--include-global]
 conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
