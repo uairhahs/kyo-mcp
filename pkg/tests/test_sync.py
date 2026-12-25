@@ -871,3 +871,18 @@ def test_resolve_one_conflict_at_a_time(pair):
     settle(a, b)
     assert not resolve("kyo-0", db_path=b.db)["conflicts"]
     assert db.get_concept_by_id("kyo-0", db_path=b.db)["description"] == "Combined"
+
+
+def test_a_move_merged_with_an_edit_keeps_other_reviews(pair):
+    from kyo_mcp.review import review_queue
+
+    a, b = pair
+    a.add("linker", "See [it](kyo-0.md).\n")
+    store.verify_concept("linker", {"by": "x", "at": "2026-01-01"}, a.db)
+    settle(a, b)
+    store.move_concept("kyo-0", "moved/zero", db_path=a.db)
+    b.edit("linker", tags=["b"])
+    settle(a, b)
+    for device in (a, b):
+        assert "moved/zero.md" in device.body("linker")
+        assert "linker" not in [r["id"] for r in review_queue(device.db)]

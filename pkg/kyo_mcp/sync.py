@@ -540,8 +540,9 @@ def preview(
                 # Keep the same ancestry without copying the notes' entire history.
                 repo.path.mkdir()
                 repo.run("init", "--quiet", "--initial-branch=main")
-                (repo.path / "objects/info/alternates").write_text(
-                    (live.path / "objects").as_posix() + "\n", encoding="utf-8"
+                # Bytes: git doesn't accept the "\r\n" text mode writes on Windows.
+                (repo.path / "objects/info/alternates").write_bytes(
+                    f"{(live.path / 'objects').as_posix()}\n".encode()
                 )
                 for ref in ("HEAD", TRACKING):
                     commit = live.commit_id(ref)

@@ -114,7 +114,12 @@ from kyo_mcp.bundle_format import (
     strip_links_block,
     suggested_path,
 )
-from kyo_mcp.okf_schema import NotAConceptError, OKFConcept, render_document
+from kyo_mcp.okf_schema import (
+    NotAConceptError,
+    OKFConcept,
+    carry_reviews,
+    render_document,
+)
 
 _lock = threading.RLock()
 # Lock file -> (open descriptor, nesting depth) for the locks this process
@@ -695,6 +700,24 @@ def move_journal(db_path: Optional[Path] = None) -> Path:
     return _lock_file(db_path).with_suffix(".move.json")
 
 
+def _check_writable(path: str, root: Path) -> None:
+    """Refuse a move, before its plan is saved, that _resume_move couldn't
+    carry out: a saved plan holds up every refresh until it is finished."""
+    file = root / f"{path}.md"
+    if file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
+        raise ValueError(
+            f"{file} is a symbolic link, which a move can't rewrite, so nothing "
+            "was moved; replace it with a regular file first"
+        )
+    folder = file.parent
+    while not folder.exists() and folder != root:
+        folder = folder.parent
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is a file, not a folder, so nothing was moved")
+    if not os.access(folder, os.W_OK):
+        raise ValueError(f"{folder} isn't writable, so nothing was moved")
+
+
 def _resume_move(root: Path, db_path: Optional[Path]) -> None:
     """Replay only unfinished writes. Never replace an intervening edit."""
     journal = move_journal(db_path)
@@ -733,13 +756,21 @@ def _resume_move(root: Path, db_path: Optional[Path]) -> None:
         raise InterruptedMove(
             "Both move paths are missing. Restore the bundle before retrying."
         )
+    untouched = len(operations) == len(pending["operations"])
     for path, before, text in operations:
         if unfinished(path, before, text):
             file = root / f"{path}.md"
             if text is None:
                 remove_file(file, root)
             else:
-                write_file(file, text)
+                try:
+                    write_file(file, text)
+                except OSError:
+                    # Nothing to finish: the move just failed.
+                    if untouched and unfinished(path, before, text):
+                        journal.unlink()
+                    raise
+            untouched = False
     if _lock_file(db_path) not in _actions:
         _record_outside_edits(db_path)
     journal.unlink()
@@ -792,14 +823,16 @@ def refresh(
                 report["unchanged"] += 1
                 continue
             data = file.read_bytes()
-            if (
-                row
-                and row.get("revision")
-                and stamp.get("sha256") == hashlib.sha256(data).hexdigest()
-            ):
-                db.update_index_metadata(
-                    row["id"], {db.FILE_STAMP_KEY: _stamp(file, data)}, db_path=db_path
-                )
+            if row and stamp.get("sha256") == hashlib.sha256(data).hexdigest():
+                values: Dict[str, Any] = {db.FILE_STAMP_KEY: _stamp(file, data)}
+                if not row.get("revision"):
+                    # Indexed before revisions were. Re-indexing would make
+                    # every concept look updated just now.
+                    full = db.get_concept_by_id(row["id"], db_path=db_path) or row
+                    values[db.REVISION_KEY] = db.content_revision(
+                        OKFConcept.model_validate(full), full.get("body_text") or ""
+                    )
+                db.update_index_metadata(row["id"], values, db_path=db_path)
                 report["unchanged"] += 1
                 continue
             changed[path] = (file, data)
@@ -1281,9 +1314,15 @@ def move_concept(
         for item, text, refs in [({**row, **fields}, body, links), *plan]:
             _check_file(item, db_path)
             destination = new if item["id"] == concept_id else item["bundle_path"]
-            content = render_concept(
-                OKFConcept.model_validate(item), text, refs, destination, titles
+            _check_writable(destination, root)
+            concept = OKFConcept.model_validate(item)
+            reviews = carry_reviews(
+                item.get("verified"),
+                item.get("revision"),
+                db.content_revision(concept, text),
             )
+            concept = OKFConcept.model_validate({**item, "verified": reviews})
+            content = render_concept(concept, text, refs, destination, titles)
             operations.append(
                 [
                     destination,
@@ -1291,6 +1330,7 @@ def move_concept(
                     content,
                 ]
             )
+        _check_writable(old, root)
         operations.append([old, row["file_stamp"]["sha256"], None])
         message = f"Move {old} to {new} ({concept_id})"
         if concept_file(new, db_path).exists():

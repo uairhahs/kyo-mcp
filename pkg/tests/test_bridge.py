@@ -372,6 +372,22 @@ class TestBulkEfficiency:
         assert await BridgeLayer().sync_concept_to_mnemosyne(concept) is True
 
 
+@pytest.mark.asyncio
+async def test_upgrade_keeps_memories_synced_with_the_old_hash(monkeypatch):
+    from kyo_mcp.bridge import _content_hash, mnemosyne_content
+    from kyo_mcp.database import create_concept, set_sync_hash
+
+    concept = OKFConcept(id="n1", type="concept", title="T", description="D")
+    create_concept({"id": "n1", "type": "concept", "title": "T", "description": "D"})
+    set_sync_hash("n1", "mnemosyne", _content_hash(mnemosyne_content(concept, "")))
+    fake = _fake_mnemosyne(monkeypatch)
+    assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+    fake.remember.assert_not_called()
+    concept.tags = ["new"]  # metadata changes are noticed from here on
+    assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+    fake.remember.assert_called_once()
+
+
 def _fake_mnemosyne(monkeypatch, memory_id="mem-new", forgotten=True):
     import sys
     import types
