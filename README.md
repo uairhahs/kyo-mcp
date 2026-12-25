@@ -482,6 +482,11 @@ For concurrent editing, pass the revision from a Markdown or section read as
 from `get_concept` and `update_concept --expected-revision`. A changed file
 causes a conflict. Read it again before retrying.
 
+`kyo-cli edit ID` opens a note's own Markdown file in `$VISUAL`, or else
+`$EDITOR`, and indexes it when the editor closes. If the result can't be
+read, Kyo says why and leaves your text in the file. An editor that returns
+at once needs its wait option, such as `EDITOR="code --wait"`.
+
 `create_concept` and `update_concept` read a longer body from a file with
 `--content-file PATH`, or from stdin with `--content-file -`. Empty input is
 refused, so a failed command in a pipe can't wipe a note.
@@ -507,6 +512,7 @@ update_concept <id> [--expected-revision REV] [--title T] [--summary D]
                [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
+edit <id>
 create_link <source> <target> <relation>
 delete_link <source> <target> [--relation REL]   (alias: unlink_concepts)
 get_links <id> [--direction in|out|both]
