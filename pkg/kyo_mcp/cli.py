@@ -17,6 +17,7 @@ Commands:
                    [--content TEXT | --content-file PATH] [--type T]
                    [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                    [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
+    edit <concept_id>
     create_link <source_id> <target_id> <link_type>
     delete_link <source_id> <target_id> [--relation REL]  (alias: unlink_concepts)
     get_links <concept_id> [--direction in|out|both]
@@ -395,6 +396,15 @@ def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
         "concept_id": args.concept_id,
         "title": updated["title"],
     }
+
+
+def cmd_edit(args: argparse.Namespace) -> Any:
+    """Open a concept's file in $VISUAL or $EDITOR, then index the result."""
+    from kyo_mcp.editor import edit
+
+    if not sys.stdin.isatty():
+        raise CommandError("edit opens your editor, so it needs a terminal")
+    return edit(args.concept_id)
 
 
 def cmd_create_link(args: argparse.Namespace) -> Any:
@@ -1091,6 +1101,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Remove the x-kyo-conflicts a sync merge left",
     )
     p.set_defaults(func=cmd_update_concept)
+
+    p = subparsers.add_parser(
+        "edit", help="Open a concept's file in $VISUAL or $EDITOR"
+    )
+    p.add_argument("concept_id")
+    p.set_defaults(func=cmd_edit)
 
     p = subparsers.add_parser("create_link")
     p.add_argument("source_id")
