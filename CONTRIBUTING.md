@@ -39,8 +39,11 @@ trunk fmt
 - A line in `CHANGELOG.md` under **Unreleased** if users will notice the
   change.
 
-CI runs the tests on Python 3.13 and 3.14, builds the package and runs
-Trunk on every pull request.
+CI runs the tests on Python 3.13 and 3.14, builds the package, runs an
+end-to-end smoke test against it and runs Trunk on every pull request. The
+smoke test (`uv run python scripts/smoke_test.py` in `pkg/`) uses Kyo as a
+person and an agent would, in a throwaway home directory. If your change
+adds a user-facing path, add a step for it there.
 
 ## AI-assisted contributions
 

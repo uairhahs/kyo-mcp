@@ -6,6 +6,8 @@ import asyncio
 import inspect
 
 READ_ONLY = {
+    "get_dependency_impact",
+    "get_project_briefing",
     "get_kyo_node",
     "get_node_links",
     "find_path",

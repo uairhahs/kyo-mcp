@@ -132,20 +132,25 @@ with the switch.
 
 **Import what Claude Code already remembers.** Each memory file becomes a
 concept of its memory type (`user`, `feedback`, `project`, `reference`),
-tagged `claude-memory` and with the project's name, and its `[[name]]`
+tagged `claude-memory` and with the project's tag (below), and its `[[name]]`
 references become links. The memory files are only read, and running it
 again imports only what is new:
 
 ```bash
 kyo-cli import_claude_memory --dry-run      # every project's memory folder
 kyo-cli import_claude_memory                # or name folders: ~/.claude/projects/<p>/memory
+kyo-cli import_claude_memory --projects-dir ~/work   # projects not under ~/Projects
 ```
 
 **Put Kyo in front of each session** with a SessionStart hook. It adds a
 short note on how to use Kyo and lists the current concepts about the
-project (those tagged with its name, then search matches). With
-`--replace-memory` the note also tells Claude to record memories in Kyo,
-tagged with the project's name, instead of writing memory files. When some
+project. A project's tag is its folder's path below the projects folder
+(`~/Projects`, `KYO_PROJECTS_DIR` or `--projects-dir`), so
+`~/Projects/acme/web-app` is `acme-web-app`. Concepts with that tag come
+first, then those tagged with an enclosing folder (`acme`), those tagged
+with the bare folder name (`web-app`) and search matches. With
+`--replace-memory` the note also tells Claude to record memories in Kyo
+instead of writing memory files. When some
 concepts may mislead (stale, duplicated, broken links), one more line says
 how many; `--no-maintenance` leaves it out. In
 `~/.claude/settings.json`:
@@ -376,6 +381,12 @@ not as successful results containing error text.
 
 **Catalogue**
 
+Use `get_project_briefing` or `kyo-cli briefing PROJECT` for an exact
+project tag. The text budget defaults to 4,000 characters, including the
+omitted count. Set `include_global` to include global guidance and user
+preferences. The existing project briefing prompt also supports full-text
+lookup when a tag has no matches.
+
 | Tool                 | What it does                                                                                                                                                   |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`                                                       |
@@ -388,6 +399,11 @@ not as successful results containing error text.
 | `refresh_okf_bundle` | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                    |
 
 **Graph**
+
+Use `get_dependency_impact` or `kyo-cli impact ID` to find current notes
+that depend on a changed fact. Each result includes a shortest path back
+to the source. By default the search follows incoming `depends_on` and
+`derives_from` links up to three hops, including through retired notes.
 
 | Tool               | What it does                                  |
 | ------------------ | --------------------------------------------- |
@@ -449,6 +465,12 @@ And offers three prompts, ready-made tasks a person can pick:
 
 ## Command line
 
+During `kyo-cli review`, press `d` to compare the current type, title,
+description and body with the last human review. Kyo follows the note
+across moves in local history. If it cannot match the reviewed fingerprint,
+it explains why and shows the complete current note. Pressing `d` leaves
+the review pending.
+
 Run `kyo-cli doctor` to check which bundle, index and history paths are
 active and whether sync needs attention. It works offline and skips
 refresh and background sync. Read the JSON `ok` and `problems` fields
@@ -469,6 +491,8 @@ search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
 doctor
+briefing PROJECT [--budget CHARACTERS] [--include-global]
+impact ID [--depth N] [--relation NAME ...] [--limit N]
 conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
@@ -501,8 +525,10 @@ history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
 sync now [--preview | --apply TOKEN] [--allow-mass-removal] [--allow-secrets] | status | stop
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
-import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
+import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
+                     [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
+                   [--projects-dir DIR]
 sync_all [--verify]
 sync_to_hindsight | sync_to_mnemosyne | check_hindsight_operation <id>
 recall_from_hindsight <query> [--limit N] [--include-retired]
@@ -551,16 +577,17 @@ a review older than a node's last change no longer counts.
 
 ## Configuration
 
-| Variable                 | Purpose                                                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                |
-| `KYO_DB_PATH`            | The SQLite index file                                                                                                     |
-| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`) |
-| `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                     |
-| `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                           |
-| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                  |
-| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                    |
-| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a reflection (default: `1200`); keep it above Hindsight's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`        |
+| Variable                 | Purpose                                                                                                                    |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `KYO_BUNDLE_DIR`         | The bundle that is the catalogue (default: `bundle/` next to the database)                                                 |
+| `KYO_DB_PATH`            | The SQLite index file                                                                                                      |
+| `KYO_PROJECTS_DIR`       | The folders projects live in, joined with the path separator (default: `~/Projects`); a project's tag is its path below it |
+| `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`)  |
+| `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                      |
+| `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                            |
+| `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                   |
+| `HINDSIGHT_BANK`         | Hindsight memory bank (default: `kyo`)                                                                                     |
+| `KYO_REFLECT_TIMEOUT`    | Seconds to wait for a reflection (default: `1200`); keep it above Hindsight's `HINDSIGHT_API_REFLECT_WALL_TIMEOUT`         |
 
 ## Safety
 

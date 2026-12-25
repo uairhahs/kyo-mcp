@@ -45,8 +45,10 @@ Commands:
     sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
     sync run [--pull-every MINUTES] [--on-problem COMMAND]
-    import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
+    import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
+                         [--dry-run] [--update]
     hook session-start [--replace-memory] [--limit N] [--no-global]
+                       [--projects-dir DIR]
                        [--no-maintenance]
 
 Every command prints JSON to stdout; failures print a JSON error to stderr
@@ -155,6 +157,18 @@ def cmd_conflicts(args: argparse.Namespace) -> Any:
         edit=args.edit,
         revision=args.expected_revision,
     )
+
+
+def cmd_impact(args: argparse.Namespace) -> Any:
+    from kyo_mcp.graph import dependency_impact
+
+    return dependency_impact(args.node_id, args.depth, args.relation, args.limit)
+
+
+def cmd_briefing(args: argparse.Namespace) -> str:
+    from kyo_mcp.briefing import briefing
+
+    return briefing(args.project, args.budget, args.include_global)
 
 
 def cmd_doctor(args: argparse.Namespace) -> Any:
@@ -547,8 +561,17 @@ def cmd_review(args: argparse.Namespace) -> Any:
             _say(f"... {len(lines) - REVIEW_PREVIEW_LINES} more line(s): f shows them")
         while True:
             answer = _ask(
-                "\nReviewed and correct? [y]es, [s]kip, [f]ull text, [q]uit: "
+                "\nReviewed and correct? [y]es, [s]kip, [d]iff, [f]ull text, [q]uit: "
             )
+            if answer == "d":
+                from kyo_mcp.review import review_diff
+
+                try:
+                    _say(review_diff(snapshot))
+                except ValueError as exc:
+                    _say(f"{exc} Showing the full current note.")
+                    _say(text)
+                continue
             if answer == "f":
                 _say(text)
                 continue
@@ -832,6 +855,7 @@ def cmd_import_claude_memory(args: argparse.Namespace) -> Any:
         project=args.project,
         dry_run=args.dry_run,
         update=args.update,
+        projects_dir=args.projects_dir,
     )
 
 
@@ -851,6 +875,7 @@ def run_hook(args: argparse.Namespace) -> int:
                 limit=args.limit,
                 include_global=not args.no_global,
                 maintenance=not args.no_maintenance,
+                projects_dir=args.projects_dir,
             )
         )
     except Exception as e:
@@ -883,6 +908,17 @@ def cmd_validate_bundle(args: argparse.Namespace) -> Any:
         kind = "finding(s)" if args.strict else "conformance error(s)"
         raise CommandError(f"{len(failures)} {kind}: " + json.dumps(failures))
     return result
+
+
+def add_projects_dir(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--projects-dir",
+        action="append",
+        default=None,
+        metavar="DIR",
+        help="Folder projects live in, for their tags (repeatable; default: "
+        "KYO_PROJECTS_DIR, else ~/Projects)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -927,6 +963,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_stats)
     p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
     p.set_defaults(func=cmd_doctor)
+    p = subparsers.add_parser("briefing", help="Summarize an exact project tag")
+    p.add_argument("project")
+    p.add_argument("--budget", type=int, default=4000, help="Maximum characters")
+    p.add_argument("--include-global", action="store_true")
+    p.set_defaults(func=cmd_briefing)
+    p = subparsers.add_parser("impact", help="Trace incoming dependencies")
+    p.add_argument("node_id")
+    p.add_argument("--depth", type=int, default=3)
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument(
+        "--relation", action="append", help="Relation to follow (repeatable)"
+    )
+    p.set_defaults(func=cmd_impact)
     p = subparsers.add_parser(
         "conflicts", help="List sync conflicts or settle one by number"
     )
@@ -1274,6 +1323,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Update already-imported concepts whose memory file changed",
     )
+    add_projects_dir(p)
     p.set_defaults(func=cmd_import_claude_memory)
 
     p = subparsers.add_parser("hook", help="Claude Code hooks")
@@ -1294,6 +1344,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit the line on upkeep that is waiting",
     )
+    add_projects_dir(p)
     p.set_defaults(func=run_hook)
 
     p = subparsers.add_parser("trigger_reflection")

@@ -1584,6 +1584,41 @@ async def project_briefing(project: str) -> str:
     )
 
 
+@kyo_tool(title="Briefing for a project tag", read_only=True)
+async def get_project_briefing(
+    project: str,
+    budget: Annotated[int, Field(ge=32)] = 4000,
+    include_global: bool = False,
+) -> str:
+    """Read current guidance for an exact project tag within a character budget. Optionally include global preferences."""
+    from kyo_mcp.briefing import briefing
+
+    try:
+        return briefing(project, budget, include_global)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@kyo_tool(title="Trace dependency impact", read_only=True)
+async def get_dependency_impact(
+    node_id: str,
+    depth: Annotated[int, Field(ge=1, le=8)] = 3,
+    relations: Optional[List[str]] = None,
+    limit: Annotated[int, Field(ge=1, le=500)] = 50,
+) -> str:
+    """List current notes that depend on this node, including one shortest path each. Follows depends_on and derives_from by default."""
+    import json
+
+    from kyo_mcp.graph import dependency_impact
+
+    try:
+        return json.dumps(
+            dependency_impact(node_id, depth, relations, limit), ensure_ascii=False
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True

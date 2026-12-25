@@ -42,7 +42,7 @@ the user within one project can stay in the client's own memory, but
 anything another project, host or agent would benefit from belongs in Kyo.
 If the session was told that Kyo replaces the client's memory (Kyo's
 SessionStart hook says so), keep everything there instead of in memory
-files, tagged with the project's name; the `user`, `feedback`, `project`
+files, tagged with the project's path tag (`acme-web-app`); the `user`, `feedback`, `project`
 and `reference` types match Claude Code's memory types.
 
 ## Searching
