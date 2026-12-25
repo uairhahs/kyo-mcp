@@ -338,6 +338,12 @@ def _sync_concept_tags(
         )
 
 
+def content_revision(concept: OKFConcept, body: str) -> str:
+    """The review fingerprint shared by indexing and historical lookups."""
+    content = [concept.type, concept.title, concept.description, body.rstrip("\n")]
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
+
+
 def create_concept(
     concept_dict: Dict[str, Any],
     markdown_body: str = "",
@@ -390,14 +396,8 @@ def create_concept(
             validated = validated.model_copy(
                 update={"bundle_path": stored[BUNDLE_PATH_KEY]}
             )
-        content = [
-            validated.type,
-            validated.title,
-            validated.description,
-            markdown_body.rstrip("\n"),
-        ]
         internal: Dict[str, Any] = {
-            "_kyo_revision": hashlib.sha256(json.dumps(content).encode()).hexdigest()
+            "_kyo_revision": content_revision(validated, markdown_body)
         }
         if file_stamp is not None:
             internal[FILE_STAMP_KEY] = file_stamp

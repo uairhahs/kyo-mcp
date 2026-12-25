@@ -559,8 +559,17 @@ def cmd_review(args: argparse.Namespace) -> Any:
             _say(f"... {len(lines) - REVIEW_PREVIEW_LINES} more line(s): f shows them")
         while True:
             answer = _ask(
-                "\nReviewed and correct? [y]es, [s]kip, [f]ull text, [q]uit: "
+                "\nReviewed and correct? [y]es, [s]kip, [d]iff, [f]ull text, [q]uit: "
             )
+            if answer == "d":
+                from kyo_mcp.review import review_diff
+
+                try:
+                    _say(review_diff(snapshot))
+                except ValueError as exc:
+                    _say(f"{exc} Showing the full current note.")
+                    _say(text)
+                continue
             if answer == "f":
                 _say(text)
                 continue

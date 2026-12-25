@@ -127,3 +127,35 @@ async def test_review_queue_prompt_when_all_reviewed():
     store.verify_concept("kyo-ok", {"by": "alice", "at": "2999-01-01T00:00:00Z"})
     result = await mcp.get_prompt("review_queue")
     assert "nothing to review" in result.messages[0].content.text
+
+
+def test_review_diff_follows_move_and_ignores_metadata():
+    from kyo_mcp import history
+    from kyo_mcp.review import review_diff
+
+    history.init(store.history_repository(), store.bundle_dir())
+    save("a", "Before")
+    store.verify_concept("a", {"by": "reviewer", "at": "2026-01-01"})
+    store.move_concept("a", "other/place")
+    store.update_concept("a", {"title": "After", "tags": ["metadata-only"]}, "New body")
+    save("b", "Linked")
+    store.add_link("a", "b", "references")
+    diff = review_diff(db.get_concept_by_id("a"))
+    assert "-title: Before" in diff and "+title: After" in diff
+    assert "-# Before" in diff and "+New body" in diff
+    assert "metadata-only" not in diff and "Linked" not in diff
+
+
+async def test_review_diff_fallback_shows_full_text(capsys, monkeypatch):
+    save(
+        "a",
+        "Item",
+        verified=[{"by": "human:test", "at": "2020-01-01"}],
+        generated={"by": "example", "at": "2021-01-01"},
+    )
+    store.update_concept("a", {}, "line\n" * 100 + "LAST")
+    answers = iter(["d", "q"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: next(answers))
+    code, _, err = await cli(capsys, "review", "--by", "test")
+    assert code == 0 and "no content fingerprint" in err and "LAST" in err
