@@ -9,6 +9,7 @@ import pytest
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.claude_code import (
+    _project_root,
     import_memory,
     session_context,
     session_start_hook,
@@ -25,6 +26,11 @@ def memory_file(folder, name, description, body, kind="feedback"):
         f"---\nname: {name}\ndescription: {description}\n{meta}---\n\n{body}\n",
         encoding="utf-8",
     )
+
+
+def git_repository(folder):
+    (folder / ".git").mkdir(parents=True)
+    (folder / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -74,7 +80,7 @@ def test_nested_projects_with_one_name_stay_apart(tmp_path, monkeypatch):
     monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
     folders = []
     for company in ("Acme", "Globex"):
-        (projects / company / "api" / ".git").mkdir(parents=True)
+        git_repository(projects / company / "api")
         folder = tmp_path / "claude" / slug_of(projects / company / "api") / "memory"
         folder.mkdir(parents=True)
         memory_file(folder, "deploys", f"{company} deploys", f"{company} body.")
@@ -93,7 +99,7 @@ def test_hook_lists_path_then_enclosing_then_bare_tags(tmp_path, monkeypatch):
     projects = tmp_path / "Projects"
     monkeypatch.setenv("KYO_PROJECTS_DIR", str(projects))
     cwd = projects / "acme" / "web-app"
-    (cwd / ".git").mkdir(parents=True)
+    git_repository(cwd)
     for cid, title, tag in (
         ("path", "Path fact", "acme-web-app"),
         ("company", "Company fact", "acme"),
@@ -115,7 +121,7 @@ async def test_projects_dir_flag_sets_the_tag_for_one_run(
     tmp_path, monkeypatch, capsys
 ):
     project = tmp_path / "work" / "Acme" / "api"
-    (project / ".git").mkdir(parents=True)
+    git_repository(project)
     folder = tmp_path / "claude" / slug_of(project) / "memory"
     folder.mkdir(parents=True)
     memory_file(folder, "one", "One fact", "Body.")
@@ -202,7 +208,7 @@ def test_session_context_lists_project_concepts_first(memory, tmp_path):
         create=True,
     )
     cwd = tmp_path / "work" / "myproj"
-    (cwd / ".git").mkdir(parents=True)
+    git_repository(cwd)
     (cwd / "src").mkdir()
     text = session_context(cwd / "src")
     assert "Kyo concepts about myproj" in text
@@ -377,3 +383,17 @@ def test_import_update_passes_over_a_concept_being_edited(memory):
     assert "differs from the index" in report["skipped"][0]["error"]
     assert {u["id"] for u in report["updated"]} == {c["id"] for c in created} - {busy}
     assert "Draft" in draft.read_text(encoding="utf-8")
+
+
+def test_an_empty_git_folder_is_not_a_project_root(tmp_path):
+    work = tmp_path / "repo" / "sub"
+    work.mkdir(parents=True)
+    (tmp_path / ".git").mkdir()  # left by some tool; git ignores it
+    assert _project_root(work) == work
+    git = tmp_path / "repo" / ".git"
+    git.write_text("gitdir: elsewhere\n", encoding="utf-8")  # a worktree
+    assert _project_root(work) == tmp_path / "repo"
+    git.unlink()
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert _project_root(work) == tmp_path / "repo"

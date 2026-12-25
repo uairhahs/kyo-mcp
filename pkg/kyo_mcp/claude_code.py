@@ -437,9 +437,12 @@ REPLACE_NOTE = (
 
 
 def _project_root(cwd: Path) -> Path:
-    """The enclosing git repository's root, else cwd itself."""
+    """The enclosing git repository's root, else cwd itself. `.git` is a
+    file in a worktree or submodule. As a folder it must have a HEAD: some
+    tools leave an empty one, even in /tmp, and git ignores those too."""
     for folder in (cwd, *cwd.parents):
-        if (folder / ".git").exists():
+        git = folder / ".git"
+        if git.is_file() or (git / "HEAD").exists():
             return folder
     return cwd
 
