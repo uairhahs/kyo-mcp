@@ -351,3 +351,68 @@ async def test_create_update_links_path_and_trust_status(capsys):
 
     code, _, err = await run_cli(capsys, "unlink_concepts", a_id, b_id)
     assert code == 1 and "No matching link" in err["error"]
+
+
+async def test_guarded_cli_edit(capsys):
+    _, created, _ = await run_cli(capsys, "create_concept", "Guard", "Test")
+    node = created["concept_id"]
+    _, row, _ = await run_cli(capsys, "get_concept", node)
+    args = ("update_concept", node, "--expected-revision", row["revision"])
+    assert (await run_cli(capsys, *args, "--tag", "added"))[0] == 0
+    code, _, err = await run_cli(capsys, *args, "--content", "lost")
+    assert code == 1 and "Revision conflict" in err["error"]
+
+
+async def test_partial_cli_reads_and_edits(capsys):
+    body = "# First\nkeep\n# Other\nchange\n# Other\nmore\n"
+    _, created, _ = await run_cli(
+        capsys, "create_concept", "Note", "Test", "--content", body, "--tag", "keep"
+    )
+    node = created["concept_id"]
+    _, part, _ = await run_cli(capsys, "get_concept", node, "--section", "Other")
+    assert part["partial"] and part["omitted_sections"] == ["First"]
+    assert "more" in part["body_text"] and "keep" not in part["body_text"]
+    edit = ("update_concept", node, "--old-text")
+    for old in ["missing", "Other"]:
+        assert (await run_cli(capsys, *edit, old, "--new-text", "bad"))[0] == 1
+    assert (
+        await run_cli(capsys, *edit, "change", "--new-text", "done", "--add-tag", "a")
+    )[0] == 0
+    assert not (await run_cli(capsys, "update_concept", node, "--add-tag", "a"))[1][
+        "updated"
+    ]
+    _, row, _ = await run_cli(capsys, "get_concept", node)
+    assert row["body_text"] == body.replace("change", "done")
+    assert row["tags"] == ["keep", "a"]
+
+
+async def test_doctor_does_not_initialize_or_sync(capsys, tmp_path, monkeypatch):
+    root = tmp_path / "unmounted"
+    monkeypatch.setenv("KYO_BUNDLE_DIR", str(root))
+    monkeypatch.setenv("KYO_DB_PATH", str(tmp_path / "absent" / "db"))
+    with patch("kyo_mcp.sync.after_command") as trigger:
+        code, out, _ = await run_cli(capsys, "doctor")
+    trigger.assert_not_called()
+    assert code == 0 and not out["ok"]
+    assert out["index"]["source"] == "KYO_DB_PATH"
+    assert out["bundle"]["source"] == "KYO_BUNDLE_DIR"
+    assert not root.exists() and not (tmp_path / "absent").exists()
+
+
+async def test_doctor_reports_mismatch_without_private_data(
+    capsys, tmp_path, monkeypatch
+):
+    from kyo_mcp import history, store
+
+    await run_cli(capsys, "create_concept", "PrivateTitle", "PrivateBody")
+    wrong = tmp_path / "wrong"
+    monkeypatch.setenv("KYO_BUNDLE_DIR", str(wrong))
+    repo = store.history_repository()
+    repo.mkdir()
+    (repo / history.DEVICE_FILE).write_text("PrivateDevice")
+    (repo.parent / "sync.json").write_text('{"blocked": true, "error": "PrivateError"}')
+    _, out, _ = await run_cli(capsys, "doctor")
+    codes = {p["code"] for p in out["problems"]}
+    assert {"wrong_bundle", "sync_blocked"} <= codes
+    assert not wrong.exists()
+    assert "Private" not in json.dumps(out["problems"] + [out["sync"]])

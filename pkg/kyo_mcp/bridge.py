@@ -17,6 +17,7 @@ import asyncio
 import contextvars
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -479,8 +480,22 @@ class BridgeLayer:
 
             # Skip if this exact content was already synced, rather than
             # storing a duplicate memory on every sync_all call.
-            new_hash = _content_hash(content)
-            if get_sync_hash(node_id, "mnemosyne", db_path=self.db_path) == new_hash:
+            metadata = {
+                "okf_id": node_id,
+                "concept_type": concept.type,
+                "tags": concept.tags or [],
+                # OKFConcept has no created_at field; generated.at is
+                # the actual ISO 8601 timestamp field, already a string.
+                "created_at": concept.generated.at if concept.generated else None,
+            }
+            new_hash = _content_hash(json.dumps([content, metadata], sort_keys=True))
+            synced_hash = get_sync_hash(node_id, "mnemosyne", db_path=self.db_path)
+            if synced_hash == _content_hash(content):
+                # Synced by 0.3.13 or older, which hashed the content alone.
+                # Storing it again would replace every memory on upgrading.
+                set_sync_hash(node_id, "mnemosyne", new_hash, db_path=self.db_path)
+                synced_hash = new_hash
+            if synced_hash == new_hash:
                 logger.info(f"Skipping {node_id}: unchanged since last Mnemosyne sync")
                 return True
 
@@ -497,14 +512,7 @@ class BridgeLayer:
             memory_id = await asyncio.to_thread(
                 remember,
                 content,
-                metadata={
-                    "okf_id": node_id,
-                    "concept_type": concept.type,
-                    "tags": concept.tags or [],
-                    # OKFConcept has no created_at field; generated.at is
-                    # the actual ISO 8601 timestamp field, already a string.
-                    "created_at": concept.generated.at if concept.generated else None,
-                },
+                metadata=metadata,
             )
             # The node's content changed, so its previous memory is stale;
             # forgetting it keeps one memory per node instead of one per

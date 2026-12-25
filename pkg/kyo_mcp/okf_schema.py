@@ -160,7 +160,9 @@ def _event_field(event: Any, key: str) -> Any:
     return event.get(key) if isinstance(event, dict) else None
 
 
-def current_verifications(verified: Any, generated: Any = None) -> List[Any]:
+def current_verifications(
+    verified: Any, generated: Any = None, revision: Optional[str] = None
+) -> List[Any]:
     """The verification events that count (§5.3): those with both `by` and
     `at`, made at or after `generated.at`. When there is no `generated.at`
     to compare with, every complete event is current."""
@@ -170,18 +172,39 @@ def current_verifications(verified: Any, generated: Any = None) -> List[Any]:
         by, at = _event_field(event, "by"), parse_instant(_event_field(event, "at"))
         if blank(by) or at is None:
             continue
+        reviewed = _event_field(event, "x-kyo-revision")
+        if revision and reviewed and reviewed != revision:
+            continue
         if generated_at is None or at >= generated_at:
             current.append(event)
     return current
 
 
-def trust_tier(verified: Any, generated: Any = None) -> TrustTier:
+def carry_reviews(verified: Any, before: Optional[str], after: str) -> Any:
+    """`verified` for a concept whose links were rewritten by a move. What
+    the reviewer read hasn't changed, so a review of the text as it was
+    counts for the rewritten one. Reviews of any other text are kept as is."""
+    if not before or before == after or not isinstance(verified, list):
+        return verified
+    return [
+        (
+            {**event, "x-kyo-revision": after}
+            if isinstance(event, dict) and event.get("x-kyo-revision") == before
+            else event
+        )
+        for event in verified
+    ]
+
+
+def trust_tier(
+    verified: Any, generated: Any = None, revision: Optional[str] = None
+) -> TrustTier:
     """The §5.3 trust tier, from current verification events only: one by a
     `human:` actor makes the concept human-reviewed, others make it
     machine-confirmed, and none leaves it unverified. A review made before
     the content last changed doesn't count, since the reviewer never read
     the new text. Accepts a bare mapping as a list of one (§5.2)."""
-    current = current_verifications(verified, generated)
+    current = current_verifications(verified, generated, revision)
     if any(str(_event_field(v, "by")).startswith("human:") for v in current):
         return "Human-Reviewed"
     return "Machine-Confirmed" if current else "Unverified"

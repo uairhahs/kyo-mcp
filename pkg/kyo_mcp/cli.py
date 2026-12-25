@@ -61,6 +61,7 @@ import sys
 from typing import Any
 
 from kyo_mcp import store
+from kyo_mcp.bundle_format import replace_once, select_sections
 from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
@@ -129,17 +130,37 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
         results = [
             r
             for r in results
-            if trust_tier(r.get("verified"), r.get("generated")) != "Unverified"
+            if trust_tier(r.get("verified"), r.get("generated"), r.get("revision"))
+            != "Unverified"
         ]
     if args.trust_tier:
         results = [
             r
             for r in results
-            if trust_tier(r.get("verified"), r.get("generated")) == args.trust_tier
+            if trust_tier(r.get("verified"), r.get("generated"), r.get("revision"))
+            == args.trust_tier
         ]
     if args.stale_only:
         results = [r for r in results if freshness(r.get("stale_after")) != "fresh"]
     return first_matches(results, args.limit if args.limit > 0 else None)
+
+
+def cmd_conflicts(args: argparse.Namespace) -> Any:
+    from kyo_mcp.conflicts import resolve
+
+    return resolve(
+        args.node_id,
+        args.number,
+        choice=args.take,
+        edit=args.edit,
+        revision=args.expected_revision,
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> Any:
+    from kyo_mcp.doctor import diagnose
+
+    return diagnose()
 
 
 def cmd_stats(args: argparse.Namespace) -> Any:
@@ -155,6 +176,13 @@ def cmd_get_concept(args: argparse.Namespace) -> Any:
     concept = get_concept_by_id(args.concept_id)
     if not concept:
         raise CommandError(f"Concept {args.concept_id} not found")
+    concept["revision"] = concept["file_stamp"]["sha256"]
+    if args.section:
+        concept["body_text"], omitted = select_sections(
+            args.concept_id, concept.get("body_text") or "", args.section
+        )
+        concept["partial"] = True
+        concept["omitted_sections"] = omitted
     return concept
 
 
@@ -221,9 +249,49 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:
     """Apply a partial update to an existing concept."""
-    if not get_concept_by_id(args.concept_id):
+    with store.locked():
+        store.refresh()
+        current = get_concept_by_id(args.concept_id)
+        if current:
+            store.check_revision(current, args.expected_revision)
+            return _apply_update(args, current)
         raise CommandError(f"Concept {args.concept_id} not found")
+
+
+def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
     changes: dict[str, Any] = {}
+    if args.old_text is not None or args.new_text is not None:
+        if (
+            args.content is not None
+            or not args.old_text
+            or args.new_text is None
+            or args.old_text == args.new_text
+        ):
+            raise CommandError(
+                "Pass distinct --old-text and --new-text together without --content"
+            )
+        args.content = replace_once(
+            args.concept_id,
+            current.get("body_text") or "",
+            args.old_text,
+            args.new_text,
+        )
+    if args.add_tag or args.remove_tag:
+        if (
+            args.clear_tags
+            or args.tag
+            or set(args.add_tag).intersection(args.remove_tag)
+        ):
+            raise CommandError(
+                "Use separate --add-tag and --remove-tag values without --tag or --clear-tags"
+            )
+        tags = current.get("tags") or []
+        updated_tags = [tag for tag in tags if tag not in args.remove_tag]
+        for tag in args.add_tag:
+            if tag not in updated_tags:
+                updated_tags.append(tag)
+        if tags != updated_tags:
+            changes["tags"] = updated_tags
     if args.title is not None:
         changes["title"] = args.title
     if args.summary is not None:
@@ -251,11 +319,22 @@ def cmd_update_concept(args: argparse.Namespace) -> Any:
     elif args.source is not None:
         changes["sources"] = _parse_sources(args.source)
     if not changes and args.content is None and not args.conflicts_settled:
+        if args.add_tag or args.remove_tag:
+            return {
+                "updated": False,
+                "concept_id": args.concept_id,
+                "title": current.get("title"),
+            }
         raise CommandError("Nothing to update: pass at least one field")
     if args.content is not None or {"title", "description", "type"} & set(changes):
         changes["generated"] = {"by": GENERATOR, "at": now_iso()}
     save = store.settle_conflicts if args.conflicts_settled else store.update_concept
-    updated = save(args.concept_id, changes, body=args.content)
+    updated = save(
+        args.concept_id,
+        changes,
+        body=args.content,
+        expected_revision=current["file_stamp"]["sha256"],
+    )
     if updated is None:
         raise CommandError(f"Concept {args.concept_id} not found")
     return {
@@ -376,13 +455,13 @@ def cmd_trust_status(args: argparse.Namespace) -> Any:
         raise CommandError(f"Concept {args.concept_id} not found")
     generated = r.get("generated") or {}
     verified = r.get("verified") or []
-    current = current_verifications(verified, generated)
+    current = current_verifications(verified, generated, r.get("revision"))
     earlier = [v for v in current_verifications(verified) if v not in current]
     status = r.get("status", "stable")
     return {
         "concept_id": args.concept_id,
         "title": r.get("title"),
-        "trust_tier": trust_tier(verified, generated),
+        "trust_tier": trust_tier(verified, generated, r.get("revision")),
         "status": status,
         "known_status": status in STATUSES,
         "is_current": is_current_status(status),
@@ -452,7 +531,13 @@ def cmd_review(args: argparse.Namespace) -> Any:
             if entry["reason"] == "changed"
             else "never reviewed"
         )
-        text = store.read_concept_file(entry["id"]) or ""
+        with store.locked():
+            store.refresh()
+            snapshot = get_concept_by_id(entry["id"])
+            if not snapshot:
+                skipped.append(entry["id"])
+                continue
+            text = store.read_concept_file(entry["id"]) or ""
         lines = text.splitlines()
         _say(f"\n[{n}/{len(batch)}] {entry['title']}")
         _say(f"{entry['id']} | {entry['type']} | {why} | {entry['inbound']} link(s) in")
@@ -469,7 +554,18 @@ def cmd_review(args: argparse.Namespace) -> Any:
                 continue
             break
         if answer in ("y", "yes"):
-            store.verify_concept(entry["id"], {"by": actor, "at": now_iso()})
+            try:
+                saved = store.verify_concept(
+                    entry["id"],
+                    {"by": actor, "at": now_iso()},
+                    expected_revision=snapshot["revision"],
+                )
+            except ValueError as exc:
+                _say(str(exc))
+                saved = False
+            if not saved:
+                skipped.append(entry["id"])
+                continue
             reviewed.append(entry["id"])
             _say(f"Recorded: reviewed by human:{actor}.")
         elif answer in ("q", "quit"):
@@ -508,6 +604,7 @@ async def cmd_delete_concept(args: argparse.Namespace) -> Any:
     result: dict[str, Any] = {"deleted": True, "concept_id": args.concept_id}
     if not args.local_only:
         bridge = _bridge()
+        store.check_delete(args.concept_id)
         remote = await bridge.delete_concept_from_memory_systems(args.concept_id)
         if bridge.last_error:
             raise CommandError(
@@ -639,7 +736,19 @@ def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
 
 
 def cmd_history(args: argparse.Namespace) -> Any:
-    """Start the bundle's git history, or list its latest commits."""
+    """Manage local history and recover one concept at a time."""
+    if args.action in ("show", "restore"):
+        from kyo_mcp.recovery import recover
+
+        if not args.node_id or not args.at:
+            raise CommandError("Supply a node ID and --at REVISION")
+        if args.action == "show" and args.apply is not None:
+            raise CommandError("--apply requires history restore")
+        return recover(
+            args.node_id, args.at, show=args.action == "show", apply=args.apply
+        )
+    if args.node_id or args.at or args.apply:
+        raise CommandError("Use history show or restore with these options")
     from kyo_mcp import history
 
     with store.locked():
@@ -676,6 +785,15 @@ def cmd_sync(args: argparse.Namespace) -> Any:
     """Sync the catalogue between devices through a git remote."""
     from kyo_mcp import sync
 
+    if args.preview or args.apply is not None:
+        if args.action not in ("join", "now") or (
+            args.preview and args.apply is not None
+        ):
+            raise CommandError("Use --preview or --apply TOKEN with sync join or now")
+        if args.action == "join" and not args.url:
+            raise CommandError("sync join needs the remote URL")
+        if args.preview:
+            return sync.preview(url=args.url if args.action == "join" else None)
     if args.action in ("setup", "join"):
         if not args.device:
             raise CommandError(f"sync {args.action} needs --device LABEL")
@@ -683,12 +801,13 @@ def cmd_sync(args: argparse.Namespace) -> Any:
             return sync.setup(args.url, args.device)
         if not args.url:
             raise CommandError("sync join needs the remote's URL")
-        return sync.join(args.url, args.device)
+        return sync.join(args.url, args.device, expected=args.apply)
     if args.action == "run":
         return _sync_run(args)
     if args.action == "now":
         return sync.sync_now(
             interactive=not args.background,
+            expected=args.apply,
             allow_mass_removal=args.allow_mass_removal,
             allow_secrets=args.allow_secrets,
         )
@@ -806,9 +925,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--tag-limit", type=int, default=50, help="Top tags to list")
     p.set_defaults(func=cmd_stats)
+    p = subparsers.add_parser("doctor", help="Check local paths and sync state offline")
+    p.set_defaults(func=cmd_doctor)
+    p = subparsers.add_parser(
+        "conflicts", help="List sync conflicts or settle one by number"
+    )
+    p.add_argument("node_id")
+    p.add_argument("number", nargs="?", type=int)
+    p.add_argument("--take", choices=["kept", "other"])
+    p.add_argument("--edit", help="Replacement text for this field or body passage")
+    p.add_argument("--expected-revision", help="Revision from the conflict listing")
+    p.set_defaults(func=cmd_conflicts)
 
     p = subparsers.add_parser("get_concept")
     p.add_argument("concept_id")
+    p.add_argument("--section", action="append", help="Read a heading (repeatable)")
     p.set_defaults(func=cmd_get_concept)
 
     p = subparsers.add_parser("create_concept")
@@ -840,6 +971,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("concept_id")
     p.add_argument("--title", default=None)
     p.add_argument("--summary", "--description", dest="summary", default=None)
+    p.add_argument("--old-text", help="Unique passage to replace")
+    p.add_argument("--new-text", help="Replacement, empty to remove")
+    p.add_argument("--add-tag", action="append", default=[])
+    p.add_argument("--remove-tag", action="append", default=[])
+    p.add_argument("--expected-revision", help="Require this file revision")
     p.add_argument("--content", "--body", dest="content", default=None)
     p.add_argument("--type", default=None)
     p.add_argument("--tag", action="append", default=None, help="Replace tags")
@@ -1050,10 +1186,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "action",
-        choices=["init", "log"],
+        choices=["init", "log", "show", "restore"],
         help="init: start it (nothing is recorded until then); log: latest commits",
     )
     p.add_argument("--limit", type=int, default=20, help="Commits listed by log")
+    p.add_argument("node_id", nargs="?")
+    p.add_argument("--at", help="Commit to read")
+    p.add_argument("--apply", help="Apply a restore preview token")
     p.set_defaults(func=cmd_history)
 
     p = subparsers.add_parser(
@@ -1104,6 +1243,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Push even if a note seems to hold a key or token",
     )
     p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument(
+        "--preview", action="store_true", help="Show changes without applying"
+    )
+    p.add_argument("--apply", help="Require a matching sync preview token")
     p.set_defaults(func=cmd_sync)
 
     p = subparsers.add_parser(
@@ -1165,7 +1308,11 @@ def build_parser() -> argparse.ArgumentParser:
 async def run(argv: list[str] | None = None) -> int:
     """Run a command, then sync in the background if there is reason to."""
     args = build_parser().parse_args(argv)
-    if args.func is cmd_sync:
+    if args.func in (cmd_sync, cmd_doctor) or (
+        args.func is cmd_history
+        and args.action in ("show", "restore")
+        and args.apply is None
+    ):
         return await _run_command(args)
     from kyo_mcp import sync
 
@@ -1195,8 +1342,11 @@ async def _run_command(args: argparse.Namespace) -> int:
         # nor for `sync`, which does it itself under its own checks,
         # nor for `move_bundle`, which is how a moved bundle, that refresh
         # refuses, is put right.
-        if args.func not in (
+        if not (
+            args.func is cmd_history and args.action in ("show", "restore")
+        ) and args.func not in (
             cmd_refresh,
+            cmd_doctor,
             cmd_validate_bundle,
             cmd_upgrade_bundle,
             cmd_move_bundle,

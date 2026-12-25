@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.14 (2026-12-25)
+
+### Added
+
+- `kyo-cli sync now --preview` and `sync join URL --preview` show what a sync
+  would change, without changing anything. `--apply TOKEN` goes ahead only if
+  nothing has changed since.
+- `kyo-cli conflicts` lists what a sync merge left to settle in a concept, with
+  both versions, and settles one entry at a time.
+- `kyo-cli history show` and `history restore` recover one concept from an
+  earlier commit, by its id, also after a move or a deletion.
+- `kyo-cli doctor` checks the paths in use and the state of sync, offline and
+  without writing.
+- `expected_revision` in `update_kyo_node` (`--expected-revision` in the CLI)
+  refuses an edit if the file changed since it was read.
+- `kyo-cli get_concept --section` reads parts of a concept. `update_concept`
+  takes `--old-text` and `--new-text`, `--add-tag` and `--remove-tag`.
+
+### Changed
+
+- A human review is bound to the text the reviewer saw, so any later edit to
+  it retires the review, whatever its date. Moving a concept, which only
+  rewrites links, keeps it. Older reviews still go by their dates.
+- An interrupted move is finished by the next refresh. If a file was edited in
+  between, Kyo stops instead of overwriting it.
+- Kyo refuses to update, move or delete a concept whose file has an edit that
+  isn't indexed, such as a half-finished one.
+- `import_claude_memory --update` lists such concepts in `skipped` and imports
+  the rest.
+
+### Fixed
+
+- A new file at a path another concept had used could replace that concept,
+  and a write while a file didn't parse could lose the edit in it.
+- Changing only a concept's tags or type didn't reach Mnemosyne.
+
 ## 0.3.13 (2026-12-23)
 
 ### Changed

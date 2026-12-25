@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.13" src="https://img.shields.io/badge/version-0.3.13-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.14" src="https://img.shields.io/badge/version-0.3.14-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -42,9 +42,9 @@ repetition.
   and rebuilt from them. Edit a concept in your editor and the next tool
   call sees it. Nothing Kyo knows lives only in its database.
 - **Trust you can check.** Every concept records who generated it and
-  when. A review counts only if it is newer than the last change (OKF
-  §5.3), so an agent rewriting a reviewed concept can't keep its
-  human-reviewed badge. Only a person can add a human review: the tool asks
+  when. New Kyo reviews record which version of the text the reviewer
+  saw. Editing that text retires the review, even within the same second.
+  Only a person can add a human review: the tool asks
   them to confirm it in the client.
 - **Knowledge that ages honestly.** Concepts carry a `stale_after` date and
   a lifecycle. Deprecated concepts point at their replacement, and searches
@@ -202,6 +202,31 @@ kyogit revert <commit>   # undo one action
 
 It is local to the device until you turn on sync.
 
+Moves also work with history disabled. Before changing files Kyo records
+the intended writes beside the index. After an interruption, the next
+refresh finishes the move. If a file differs from both expected versions,
+sync pauses. Save your edits separately before restoring the expected
+version and running `kyo-cli refresh`. The temporary plan contains note
+text, so keep it private.
+
+### Recover one note
+
+Pick a commit from `kyo-cli history log`. Use the concept ID even if the
+file has moved since that commit.
+
+```bash
+kyo-cli history show ID --at COMMIT
+kyo-cli history restore ID --at COMMIT
+kyo-cli history restore ID --at COMMIT --apply PREVIEW
+```
+
+The second command shows a body diff and returns a `preview` token for
+the third. If the destination changes, preview again. An existing note
+keeps its current path, metadata and typed links. A deleted note returns
+with its historical metadata and links if its path is free. Restore writes
+a new commit and leaves other notes alone. Use `show` to copy just a
+paragraph or inspect the original frontmatter.
+
 ## Sync between devices
 
 Kyo syncs through a git remote you own: a private repository on GitHub or
@@ -222,6 +247,30 @@ usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 
 If you already added a remote to the history yourself, `kyo-cli sync setup
 --device laptop` without a URL uses that one.
+
+### Preview changes and resolve conflicts
+
+Use `kyo-cli sync now --preview` or `kyo-cli sync join URL --preview`.
+Kyo fetches into temporary Git storage and reports changes on each side
+by concept ID. It leaves the live bundle, index, history and remote alone.
+To check that the inputs still match, pass the returned `preview` token
+to `sync now --apply TOKEN` or `sync join URL --device LABEL --apply TOKEN`.
+The usual safety checks still run on apply. A preview does not pause
+automatic sync.
+
+Run `kyo-cli conflicts ID` to see numbered entries, both values, available
+provenance and body diffs. Leave a decision pending by taking no action.
+To settle one entry, use its number and the revision from that listing.
+
+```bash
+kyo-cli conflicts ID 1 --take other --expected-revision REV
+```
+
+Use `--take kept` to accept the current note, or `--edit TEXT` to supply
+new text for a passage or text field. List again after each change because
+the numbers and revision change. For an ambiguous passage, custom field or
+delete decision, edit the note manually and accept the result with
+`--take kept`. Deleting the whole concept requires `delete_concept`.
 
 ### As an off-site copy
 
@@ -271,7 +320,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.13
+  by: kyo-mcp/0.3.14
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -400,6 +449,17 @@ And offers three prompts, ready-made tasks a person can pick:
 
 ## Command line
 
+Run `kyo-cli doctor` to check which bundle, index and history paths are
+active and whether sync needs attention. It works offline and skips
+refresh and background sync. Read the JSON `ok` and `problems` fields
+for the result. The output includes local paths, so check them before
+sharing it. It omits note contents, remote URLs and raw sync errors.
+
+For concurrent editing, pass the revision from a Markdown or section read as
+`expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`
+from `get_concept` and `update_concept --expected-revision`. A changed file
+causes a conflict. Read it again before retrying.
+
 `kyo-cli` works on the same catalogue, prints JSON, and exits 1 with a JSON
 error on failure. It starts fast enough to call from scripts and agent
 harnesses.
@@ -408,11 +468,14 @@ harnesses.
 search_concepts <query> [--limit N] [--verified-only] [--type T] [--tag T]
                         [--status S] [--trust-tier T] [--stale-only] [--current-only]
 stats [--tag-limit N]
-get_concept <id>
+doctor
+conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
+get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
                [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                [--resource-uri URI]
-update_concept <id> [--title T] [--summary D] [--content TEXT] [--type T]
+update_concept <id> [--expected-revision REV] [--title T] [--summary D] [--content TEXT] [--type T]
+               [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
 create_link <source> <target> <relation>
@@ -433,8 +496,10 @@ validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
 history init | log [--limit N]
+history show <id> --at COMMIT
+history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
-sync now [--allow-mass-removal] [--allow-secrets] | status | stop
+sync now [--preview | --apply TOKEN] [--allow-mass-removal] [--allow-secrets] | status | stop
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
 import_claude_memory [memory_dir ...] [--project NAME] [--dry-run] [--update]
 hook session-start [--replace-memory] [--limit N] [--no-global] [--no-maintenance]
@@ -457,8 +522,11 @@ highlights:
   bundle.
 - Odd values never make a concept unreadable: blank is absent, one item is
   a list of one, and unknown keys and values are kept (§11.2).
-- Trust tiers count only reviews newer than `generated.at` (§5.3). An
-  unparseable `stale_after` is stale (§5.5).
+- Reviews must be dated at or after `generated.at` (§5.3). New human
+  reviews also carry `x-kyo-revision`, a fingerprint of the type, title,
+  description and body. Older reviews still rely on timestamps alone.
+  When editing those files by hand, update `generated.at` too.
+  An unparseable `stale_after` is stale (§5.5).
 - `superseded_by` retires a concept in favour of another (§5.4).
 - Links and path fields resolve the same way, and both are graph edges
   (§6).

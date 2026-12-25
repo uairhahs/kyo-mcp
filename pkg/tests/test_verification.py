@@ -136,3 +136,35 @@ async def test_cli_verify_concept(capsys, monkeypatch):
 
     assert await cli_run(["verify_concept", "kyo-missing"]) == 1
     assert "not found" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_review_does_not_follow_an_edit(mode):
+    calls = 0
+
+    async def callback(context, params):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return types.ElicitResult(action="decline")
+        store.update_concept("kyo-a", {}, "Changed")
+        return types.ElicitResult(
+            action="accept", content={"reviewed": True, "reviewer": "alice"}
+        )
+
+    result = await _verify(elicitation_callback=callback, mode=mode)
+    assert result.is_error
+    assert not _verified_by()
+
+
+def test_review_tracks_content_across_direct_edits():
+    from kyo_mcp.review import review_queue
+
+    store.verify_concept("kyo-a", {"by": "test", "at": "2026-01-01"})
+    store.update_concept("kyo-a", {"tags": ["new"]})
+    assert not review_queue()
+    file = store.concept_file(get_concept_by_id("kyo-a")["bundle_path"])
+    file.write_text(file.read_text() + "Changed")
+    store.refresh()
+    assert review_queue()[0]["reason"] == "changed"

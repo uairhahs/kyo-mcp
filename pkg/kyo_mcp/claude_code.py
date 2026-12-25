@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import yaml
 from kyo_mcp import database as db
@@ -192,7 +192,8 @@ def import_memory(
     for a single folder). `[[name]]` references become `references` links.
     The memory files are only read. A memory already imported is skipped
     unless `update=True`, in which case edited memories update their
-    existing concepts."""
+    existing concepts. One whose concept can't be written just now, say
+    because its file is being edited, is listed in `skipped`."""
     dirs = (
         [Path(d).expanduser() for d in memory_dirs]
         if memory_dirs
@@ -205,6 +206,7 @@ def import_memory(
         "duplicates": [],
         "links": 0,
         "unresolved_links": [],
+        "skipped": [],
         "projects": {},
     }
     parsed: List[Dict[str, Any]] = []
@@ -242,6 +244,14 @@ def import_memory(
     }
     anywhere: Dict[str, str] = {m["name"]: m["id"] for m in parsed}
 
+    skipped: Set[str] = set()
+
+    def skip(memory: Dict[str, Any], error: ValueError) -> None:
+        skipped.add(memory["id"])
+        report["skipped"].append(
+            {"id": memory["id"], "title": memory["title"], "error": str(error)}
+        )
+
     with store.locked(db_path):
         store.refresh(db_path)
         if not dry_run:
@@ -262,6 +272,22 @@ def import_memory(
                 if not changed:
                     report["existing"] += 1
                     continue
+                if not dry_run:
+                    try:
+                        store.update_concept(
+                            memory["id"],
+                            {
+                                "title": memory["title"],
+                                "description": memory["description"] or None,
+                                "type": memory["type"],
+                                "generated": {"by": "claude-code", "at": memory["at"]},
+                            },
+                            body=memory["body"],
+                            db_path=db_path,
+                        )
+                    except ValueError as e:
+                        skip(memory, e)
+                        continue
                 report["updated"].append(
                     {
                         "id": memory["id"],
@@ -269,18 +295,6 @@ def import_memory(
                         "type": memory["type"],
                     }
                 )
-                if not dry_run:
-                    store.update_concept(
-                        memory["id"],
-                        {
-                            "title": memory["title"],
-                            "description": memory["description"] or None,
-                            "type": memory["type"],
-                            "generated": {"by": "claude-code", "at": memory["at"]},
-                        },
-                        body=memory["body"],
-                        db_path=db_path,
-                    )
                 continue
             report["created"].append(
                 {"id": memory["id"], "title": memory["title"], "type": memory["type"]}
@@ -317,10 +331,16 @@ def import_memory(
                         f"{memory['name']} -> [[{target_name}]]"
                     )
                     continue
+                if memory["id"] in skipped:
+                    continue
                 if not db.get_concept_by_id(target, db_path=db_path):
                     continue
                 before = db.get_links(memory["id"], "out", db_path=db_path)
-                store.add_link(memory["id"], target, LINK_RELATION, db_path=db_path)
+                try:
+                    store.add_link(memory["id"], target, LINK_RELATION, db_path=db_path)
+                except ValueError as e:
+                    skip(memory, e)
+                    continue
                 if db.get_links(memory["id"], "out", db_path=db_path) != before:
                     report["links"] += 1
     return report
@@ -365,7 +385,7 @@ def _project_root(cwd: Path) -> Path:
 
 def _format_concept_line(row: Dict[str, Any]) -> str:
     badges: List[str] = []
-    tier = trust_tier(row.get("verified"), row.get("generated"))
+    tier = trust_tier(row.get("verified"), row.get("generated"), row.get("revision"))
     if tier != "Unverified":
         badges.append(f"[{tier}]")
     if freshness(row.get("stale_after")) != "fresh":

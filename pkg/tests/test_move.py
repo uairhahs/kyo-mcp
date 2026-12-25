@@ -1,9 +1,12 @@
 """Moving a concept's file rewrites every reference to it (store.move_concept)."""
 
+import sys
+
 import pytest
 from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.bundle_format import rewrite_body_links
+from kyo_mcp.review import review_queue
 
 
 def save(node_id, title, body=None, concept_type="concept", **fields):
@@ -211,3 +214,127 @@ def test_moved_files_attachments_follow_it():
     assert "[spec](../../concept/spec.pdf)" in moved
     assert "![d](../../img/d.png)" in moved
     assert "[web](https://x.test/a.pdf)" in moved and "[top](#top)" in moved
+
+
+@pytest.mark.parametrize("stop_after", [1, 2, 3, 4])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_resume_move_after_each_change(stop_after, tracked, monkeypatch):
+    from kyo_mcp import history
+
+    save("a", "Alpha")
+    for other in ("b", "c"):
+        save(other, other, "[A](alpha.md)")
+    if tracked:
+        history.init(store.history_repository(), store.bundle_dir())
+    count = 0
+
+    def interrupt(fn):
+        def wrapped(file, *args):
+            nonlocal count
+            fn(file, *args)
+            if file.suffix == ".md":
+                count += 1
+                if count == stop_after:
+                    raise OSError("interrupted")
+
+        return wrapped
+
+    with monkeypatch.context() as patch:
+        for name in ("write_file", "remove_file"):
+            patch.setattr(store, name, interrupt(getattr(store, name)))
+        with pytest.raises(OSError, match="interrupted"):
+            store.move_concept("a", "concept/new")
+    db.close_connections()
+    store.refresh()
+    assert not store.move_journal().exists()
+    assert path_of("a") == "concept/new"
+    assert not store.concept_file("concept/alpha").exists()
+    assert all("new.md" in text_of(i) for i in ("b", "c"))
+    assert len(db.query_catalog()) == 3
+    if tracked:
+        assert len(history.log(store.history_repository(), store.bundle_dir())) == 2
+
+
+def test_intervening_edit_pauses_move(monkeypatch):
+    save("a", "Alpha")
+    save("b", "Beta", "[A](alpha.md)")
+    file = store.concept_file(path_of("b"))
+    original = file.read_bytes()
+    with monkeypatch.context() as patch:
+
+        def stop(*args):
+            raise OSError("stop")
+
+        patch.setattr(store, "remove_file", stop)
+        with pytest.raises(OSError):
+            store.move_concept("a", "concept/new")
+    file.write_bytes(b"outside edit")
+    with pytest.raises(store.InterruptedMove):
+        store.refresh()
+    assert file.read_bytes() == b"outside edit"
+    file.write_bytes(original)
+    store.refresh()
+    assert "new.md" in text_of("b")
+
+
+def assert_nothing_moved(path):
+    assert not store.move_journal().exists()
+    assert path_of("a") == path
+    assert store.concept_file(path).exists()
+    store.update_concept("a", {"title": "Still editable"})
+
+
+def test_unwritable_destination_leaves_no_plan():
+    save("a", "Alpha")
+    blocker = store.bundle_dir() / "assets" / "spec.pdf"
+    blocker.parent.mkdir()
+    blocker.write_bytes(b"pdf")
+    with pytest.raises(ValueError, match="is a file"):
+        store.move_concept("a", "assets/spec.pdf/note")
+    assert_nothing_moved("concept/alpha")
+
+
+def test_failed_first_write_drops_the_plan(monkeypatch):
+    save("a", "Alpha")
+    real = store.write_file
+
+    def full(file, content):
+        if file.suffix == ".md":
+            raise OSError("disk full")
+        real(file, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "write_file", full)
+        with pytest.raises(OSError, match="disk full"):
+            store.move_concept("a", "concept/new")
+    assert_nothing_moved("concept/alpha")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need privileges")
+def test_symlinked_referrer_stops_the_move_before_the_plan():
+    save("a", "Alpha")
+    save("b", "Beta", "[A](alpha.md)")
+    file = store.concept_file(path_of("b"))
+    real = file.with_name("real.txt")
+    file.rename(real)
+    file.symlink_to(real.name)
+    with pytest.raises(ValueError, match="symbolic link"):
+        store.move_concept("a", "concept/new")
+    assert file.is_symlink()
+    assert_nothing_moved("concept/alpha")
+
+
+def test_reviews_survive_rewritten_links_but_not_edits():
+    save("a", "Alpha", "[B](beta.md)")
+    save("b", "Beta", "[A](alpha.md)")
+    save("c", "Gamma", "[A](alpha.md)")
+    for node_id in "abc":
+        store.verify_concept(node_id, {"by": "test", "at": "2026-01-01"})
+    store.update_concept("c", {}, "Edited [A](alpha.md)")
+
+    store.move_concept("a", "moved/new")
+
+    assert "/new.md" in text_of("b") and "beta.md" in text_of("a")
+    assert [r["id"] for r in review_queue()] == ["c"]
+    store.update_concept("b", {}, "Edited")
+    assert {r["id"] for r in review_queue()} == {"b", "c"}

@@ -353,18 +353,39 @@ class TestBulkEfficiency:
         """An unchanged concept must not pay the ~0.6s mnemosyne import."""
         import sys
 
-        from kyo_mcp.bridge import _content_hash
-        from kyo_mcp.database import create_concept, set_sync_hash
+        from kyo_mcp.database import create_concept
 
         create_concept(
             {"id": "same", "type": "concept", "title": "T", "description": "D"}
         )
-        set_sync_hash("same", "mnemosyne", _content_hash("T: D"))
+        fake = _fake_mnemosyne(monkeypatch)
+        concept = OKFConcept(id="same", type="concept", title="T", description="D")
+        for tags, kind in [([], "concept"), (["tag"], "concept"), (["tag"], "lesson")]:
+            concept.tags = tags
+            concept.type = kind
+            for _ in range(2):
+                assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+        assert fake.remember.call_count == 3
         # Makes any `import mnemosyne` raise ImportError.
         monkeypatch.setitem(sys.modules, "mnemosyne", None)
 
-        concept = OKFConcept(id="same", type="concept", title="T", description="D")
         assert await BridgeLayer().sync_concept_to_mnemosyne(concept) is True
+
+
+@pytest.mark.asyncio
+async def test_upgrade_keeps_memories_synced_with_the_old_hash(monkeypatch):
+    from kyo_mcp.bridge import _content_hash, mnemosyne_content
+    from kyo_mcp.database import create_concept, set_sync_hash
+
+    concept = OKFConcept(id="n1", type="concept", title="T", description="D")
+    create_concept({"id": "n1", "type": "concept", "title": "T", "description": "D"})
+    set_sync_hash("n1", "mnemosyne", _content_hash(mnemosyne_content(concept, "")))
+    fake = _fake_mnemosyne(monkeypatch)
+    assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+    fake.remember.assert_not_called()
+    concept.tags = ["new"]  # metadata changes are noticed from here on
+    assert await BridgeLayer().sync_concept_to_mnemosyne(concept)
+    fake.remember.assert_called_once()
 
 
 def _fake_mnemosyne(monkeypatch, memory_id="mem-new", forgotten=True):

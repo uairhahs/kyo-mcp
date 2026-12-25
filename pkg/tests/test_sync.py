@@ -622,6 +622,7 @@ class TestRun:
             )
             thread.start()
             running.append((thread, stopped))
+            return thread
 
         yield start
         for thread, stopped in running:
@@ -680,10 +681,22 @@ class TestRun:
         b.sync()
         self.until(lambda: b"From b." in a.files()["t/kyo-1.md"])
 
-    def test_it_ends_when_sync_is_stopped(self, pair, run):
+    def test_it_ends_when_sync_is_stopped(self, pair, run, monkeypatch):
         a, _ = pair
-        run(a)
+        ready = sync.threading.Event()
+        original = sync.sync_now
+
+        def initial_sync(db_path):
+            result = original(db_path)
+            ready.set()
+            return result
+
+        monkeypatch.setattr(sync, "sync_now", initial_sync)
+        thread = run(a)
+        assert ready.wait(20)
         sync.stop(a.db)
+        thread.join(20)
+        assert not thread.is_alive()
 
     def test_it_needs_setup(self, new):
         with pytest.raises(sync.SyncError, match="not set up"):
@@ -770,3 +783,211 @@ def test_the_run_command_ends_cleanly_on_sigterm(pair):
     process.terminate()
     out, _ = process.communicate(timeout=20)
     assert process.returncode == 0 and json.loads(out) == {"stopped": True}
+
+
+def test_restore_deleted_note_on_another_device(pair):
+    from kyo_mcp.recovery import recover
+
+    a, b = pair
+    rev = a.git("rev-parse", "HEAD").strip()
+    original = a.body("kyo-0")
+    store.delete_concept("kyo-0", db_path=a.db)
+    a.sync()
+    b.sync()
+    preview = recover("kyo-0", rev, db_path=b.db)
+    assert preview["action"] == "recreate"
+    recover("kyo-0", rev, apply=preview["preview"], db_path=b.db)
+    b.sync()
+    a.sync()
+    assert a.body("kyo-0") == original
+
+
+def test_preview_isolated_and_checks_remote(pair):
+    a, b = pair
+    store.move_concept("kyo-0", "moved/note", db_path=b.db)
+    b.add("extra")
+    b.sync()
+    a.edit("kyo-1", "Local edit")
+    files = a.files()
+    refs = a.git("show-ref")
+    index = a.db.read_bytes()
+    other = b.git("ls-remote", sync.REMOTE)
+    preview = sync.preview(a.db)
+    assert preview["local"]["moved"]["kyo-0"][1] == "moved/note"
+    assert preview["local"]["added"] == ["extra"]
+    assert preview["remote"]["edited"] == ["kyo-1"]
+    assert files == a.files() and refs == a.git("show-ref")
+    assert index == a.db.read_bytes()
+    assert other == b.git("ls-remote", sync.REMOTE)
+    b.add("later")
+    b.sync()
+    with pytest.raises(sync.SyncBlocked, match="Preview again"):
+        a.sync(expected=preview["preview"])
+    assert files == a.files()
+    a.sync(expected=sync.preview(a.db)["preview"])
+    assert a.body("later")
+
+
+def test_preview_join_does_not_initialize(new, remote):
+    a, b = new("a"), new("b")
+    a.add("one")
+    sync.setup(remote, "first", a.db)
+    result = sync.preview(b.db, url=remote)
+    assert result["local"]["added"] == ["one"]
+    assert not b.bundle.exists() and not b.db.exists()
+    assert not store.history_repository(b.db).exists()
+    sync.join(remote, "second", b.db, expected=result["preview"])
+    assert b.body("one")
+
+
+def test_resolve_one_conflict_at_a_time(pair):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    a.edit("kyo-0", "Left.\n", description="First", at="2026-01-01")
+    b.edit("kyo-0", "Right.\n", description="Second", at="2026-02-01")
+    a.sync()
+    assert sync.preview(b.db)["conflicts"] == ["kyo-0"]
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    assert len(listing["conflicts"]) == 2
+    body = next(e for e in listing["conflicts"] if e["field"] == "body")
+    assert body["diff"] and body["written"]
+    answer = resolve(
+        "kyo-0",
+        body["number"],
+        choice="other",
+        revision=listing["revision"],
+        db_path=b.db,
+    )
+    assert answer["remaining"] == 1 and b.body("kyo-0") == "Left.\n"
+    with pytest.raises(ValueError, match="Revision conflict"):
+        resolve("kyo-0", 1, choice="kept", revision=listing["revision"], db_path=b.db)
+    settle(a, b)
+    assert lint_catalogue(checks=["conflicts"], db_path=a.db)["findings"] == 1
+    pending = resolve("kyo-0", db_path=a.db)
+    assert pending["conflicts"][0]["field"] == "description"
+    resolve("kyo-0", 1, edit="Combined", revision=pending["revision"], db_path=a.db)
+    settle(a, b)
+    assert not resolve("kyo-0", db_path=b.db)["conflicts"]
+    assert db.get_concept_by_id("kyo-0", db_path=b.db)["description"] == "Combined"
+
+
+def test_a_move_merged_with_an_edit_keeps_other_reviews(pair):
+    from kyo_mcp.review import review_queue
+
+    a, b = pair
+    a.add("linker", "See [it](kyo-0.md).\n")
+    store.verify_concept("linker", {"by": "x", "at": "2026-01-01"}, a.db)
+    settle(a, b)
+    store.move_concept("kyo-0", "moved/zero", db_path=a.db)
+    b.edit("linker", tags=["b"])
+    settle(a, b)
+    for device in (a, b):
+        assert "moved/zero.md" in device.body("linker")
+        assert "linker" not in [r["id"] for r in review_queue(device.db)]
+
+
+def test_apply_finishes_after_losing_the_race(pair, monkeypatch):
+    a, b = pair
+    b.edit("kyo-1", "From b.\n")
+    b.sync()
+    a.edit("kyo-0", "From a.\n")
+    b.edit("kyo-2", "Later b.\n")
+    token = sync.preview(a.db)["preview"]
+    real, raced = sync._Repo.network, []
+
+    def network(self, *args):
+        if args[0] == "push" and self.db_path == a.db and not raced:
+            raced.append(1)
+            b.sync()
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    assert a.sync(expected=token)["pushed"] and raced
+    monkeypatch.undo()
+    settle(a, b)
+    assert a.body("kyo-1") == "From b.\n" and a.body("kyo-2") == "Later b.\n"
+
+
+def test_apply_stops_if_the_race_was_lost_before_any_change(pair, monkeypatch):
+    a, b = pair
+    a.edit("kyo-0", "From a.\n")
+    b.edit("kyo-1", "From b.\n")
+    token = sync.preview(a.db)["preview"]
+    files = a.files()
+    real, raced = sync._Repo.network, []
+
+    def network(self, *args):
+        if args[0] == "push" and self.db_path == a.db and not raced:
+            raced.append(1)
+            b.sync()
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    with pytest.raises(sync.SyncBlocked, match="Preview again"):
+        a.sync(expected=token)
+    assert raced and a.files() == files
+
+
+def test_preview_uses_the_connection_settings_of_the_history(pair, monkeypatch):
+    a, _ = pair
+    settings = {
+        "core.sshCommand": 'ssh -i "C:\\keys\\my key" # x',
+        "http.https://git.test/a.b.extraHeader": "X-Test: 1",
+        "url.ssh://git@git.test/.insteadOf": "work:",
+        "credential.helper": "",
+        "remote.other.url": "ignored",
+    }
+    for key, value in settings.items():
+        a.git("config", key, value)
+    seen = {}
+    real = sync._Repo.network
+
+    def network(self, *args):
+        for key in settings:
+            done = history.git(self.path, self.bundle, "config", "--local", key)
+            seen[key] = None if done.returncode else done.stdout.decode()[:-1]
+        return real(self, *args)
+
+    monkeypatch.setattr(sync._Repo, "network", network)
+    sync.preview(a.db)
+    assert seen == {**settings, "remote.other.url": None}
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"choice": "other"}, "Right.\n\nMid.\n\nLeft."),
+        ({"edit": "Both."}, "Right.\n\nMid.\n\nBoth."),
+    ],
+)
+def test_resolve_a_conflict_in_a_last_line_without_a_newline(pair, options, expected):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    start = "Right.\n\nMid.\n\n"
+    a.edit("kyo-0", f"{start}Base.")
+    settle(a, b)
+    a.edit("kyo-0", f"{start}Left.", at="2026-01-01")
+    b.edit("kyo-0", f"{start}Newer.", at="2026-02-01")
+    a.sync()
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    number = next(e["number"] for e in listing["conflicts"] if e["field"] == "body")
+    resolve("kyo-0", number, revision=listing["revision"], db_path=b.db, **options)
+    assert b.body("kyo-0").rstrip("\n") == expected
+
+
+def test_an_edited_passage_stays_a_line_of_its_own(pair):
+    from kyo_mcp.conflicts import resolve
+
+    a, b = pair
+    a.edit("kyo-0", "Left.\n\nTwo 0.\n", at="2026-01-01")
+    b.edit("kyo-0", "Right.\n\nTwo 0.\n", at="2026-02-01")
+    a.sync()
+    b.sync()
+    listing = resolve("kyo-0", db_path=b.db)
+    number = next(e["number"] for e in listing["conflicts"] if e["field"] == "body")
+    resolve("kyo-0", number, edit="Both.", revision=listing["revision"], db_path=b.db)
+    assert b.body("kyo-0") == "Both.\n\nTwo 0.\n"

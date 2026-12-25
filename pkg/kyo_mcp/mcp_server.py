@@ -20,6 +20,7 @@ import functools
 import ipaddress
 import itertools
 import logging
+from contextvars import ContextVar
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import networkx as nx
@@ -29,9 +30,10 @@ from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_b
 from kyo_mcp.bundle_format import (
     KYO_CONFLICTS_KEY,
     allows_root_fallback,
-    body_sections,
     declared_version,
     one_line,
+    replace_once,
+    select_sections,
     suggested_path,
 )
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
@@ -160,7 +162,9 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
 
 
 def _tier(row: Dict[str, Any]) -> str:
-    return compute_trust_tier(row.get("verified"), row.get("generated"))
+    return compute_trust_tier(
+        row.get("verified"), row.get("generated"), row.get("revision")
+    )
 
 
 def _superseded(
@@ -300,34 +304,17 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
     """The parts of a node under the `wanted` headings, with what a reader
     needs to judge them: its state, description, intro, and what is missing."""
     body = node.get("body_text") or ""
-    intro_end, sections = body_sections(body)
-
-    def key(heading: str) -> str:
-        return " ".join(heading.lstrip("#").split()).casefold()
-
-    keys = {key(w) for w in wanted}
-    unknown = [w for w in wanted if key(w) not in {key(s.heading) for s in sections}]
-    if unknown:
-        have = "; ".join(s.heading for s in sections) or "none, so read it whole"
-        raise ToolError(
-            f"No section named {', '.join(unknown)} in {node['id']}. Sections: {have}"
-        )
-
-    parts, left_out, shown_to = [body[:intro_end]], [], intro_end
-    for s in sections:
-        if s.start < shown_to:
-            continue  # inside a section already shown
-        if key(s.heading) in keys:
-            parts.append(body[s.start : s.end])
-            shown_to = s.end
-        else:
-            left_out.append(s.heading)
+    try:
+        selected, left_out = select_sections(node["id"], body, wanted)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
     status = node.get("status") or "stable"
     if node.get("superseded_by"):
         status += f", superseded by {node['superseded_by']}"
     lines = [
         f"**{node.get('title') or node['id']}** ({node['type']}, {status})",
+        f"Revision: {node['file_stamp']['sha256']}",
         f"ID: `{node['id']}` | Trust: {_tier(node)} | "
         f"Changed: {(node.get('generated') or {}).get('at') or 'unknown'}",
     ]
@@ -342,7 +329,7 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
             "PARTIAL: to change this node, use update_kyo_node with old_text and "
             "new_text, never body. Left out: " + "; ".join(left_out)
         )
-    return "\n".join(lines) + "\n---\n" + "".join(parts)
+    return "\n".join(lines) + "\n---\n" + selected
 
 
 @kyo_tool(title="Read a node", read_only=True)
@@ -380,30 +367,13 @@ async def get_kyo_node(
         node.get("body_text") or ""
     )
     output += f"\n<!-- file: {store.concept_file(node['bundle_path'])} -->\n"
+    output += f"<!-- Revision: {node['file_stamp']['sha256']} -->\n"
     links = get_links(node_id)
     if links:
         output += "\n## Links\n\n"
         for link in links:
             output += f"- {link['source_id']} -[{link['relation_type']}]-> {link['target_id']}\n"
     return output
-
-
-def _replace_once(node_id: str, old_text: str, new_text: str) -> str:
-    """A node's body with the one place `old_text` occurs replaced."""
-    body = _require_node(node_id).get("body_text") or ""
-    # Overlapping occurrences count too, which str.count would miss.
-    first = body.find(old_text)
-    if first < 0:
-        raise ToolError(
-            f"old_text isn't in the body of {node_id}; copy it exactly from "
-            "get_kyo_node. Nothing was changed."
-        )
-    if body.find(old_text, first + 1) >= 0:
-        raise ToolError(
-            f"old_text is in the body of {node_id} more than once; include more "
-            "of the text around it. Nothing was changed."
-        )
-    return body[:first] + new_text + body[first + len(old_text) :]
 
 
 @mcp.tool(
@@ -426,6 +396,7 @@ async def update_kyo_node(
     conflicts_settled: bool = False,
     old_text: Optional[str] = None,
     new_text: Optional[str] = None,
+    expected_revision: Optional[str] = None,
 ) -> str:
     """Update some fields of an existing node; omitted fields are unchanged.
     Pass an empty string for resource_uri, stale_after or superseded_by to
@@ -434,6 +405,7 @@ async def update_kyo_node(
     status "deprecated" and superseded_by to the id of the node that
     replaces it (OKF §5.4).
 
+    Pass `expected_revision` from get_kyo_node to reject concurrent edits.
     `body` replaces the whole body. To change part of it, pass `old_text`,
     copied exactly from the body and found in it only once, and `new_text`
     to put in its place (an empty string deletes it).
@@ -486,7 +458,10 @@ async def update_kyo_node(
     def _update() -> Dict[str, Any]:
         with store.locked():
             store.refresh()
-            _require_node(node_id)
+            try:
+                store.check_revision(_require_node(node_id), expected_revision)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             local_changes = dict(changes)
             if superseded_by is not None:
                 local_changes["superseded_by"] = (
@@ -494,7 +469,15 @@ async def update_kyo_node(
                 )
             new_body = body
             if old_text is not None and new_text is not None:
-                new_body = _replace_once(node_id, old_text, new_text)
+                try:
+                    new_body = replace_once(
+                        node_id,
+                        _require_node(node_id).get("body_text") or "",
+                        old_text,
+                        new_text,
+                    )
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
             if not local_changes and new_body is None and not conflicts_settled:
                 raise ToolError("Nothing to update: pass at least one field.")
             if new_body is not None or {"title", "description", "type"} & set(
@@ -506,7 +489,12 @@ async def update_kyo_node(
             if current is None:
                 raise ToolError(f"Node {node_id} not found in catalogue.")
             if conflicts_settled:
-                settled = store.settle_conflicts(node_id, local_changes, new_body)
+                settled = store.settle_conflicts(
+                    node_id,
+                    local_changes,
+                    new_body,
+                    expected_revision=current["file_stamp"]["sha256"],
+                )
                 assert settled is not None  # it was there a moment ago, locked
                 return settled
             merged = {**current, **local_changes, "id": node_id}
@@ -588,6 +576,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
         return f"Node {node_id} deleted locally; its synced memories were kept"
 
     bridge = BridgeLayer()
+    await _blocking(store.check_delete, node_id)
     result = await bridge.delete_concept_from_memory_systems(node_id)
     if bridge.last_error:
         kept = "Node" if node is not None else "Pending deletion of"
@@ -894,6 +883,9 @@ def _can_elicit(ctx: Context) -> bool:
     )
 
 
+_review_revision: ContextVar[str] = ContextVar("review_revision")
+
+
 async def _confirm_review(
     node_id: str, ctx: Context
 ) -> Optional[Elicit[VerificationConfirmation]]:
@@ -904,9 +896,11 @@ async def _confirm_review(
     node = _require_node(node_id)
     if not _can_elicit(ctx):
         return None
+    revision = node["revision"]
+    _review_revision.set(revision)
     return Elicit(
         f'Mark "{node.get("title") or node_id}" ({node_id}) as reviewed by you? '
-        "Its trust tier becomes Human-Reviewed.",
+        f"Its trust tier becomes Human-Reviewed. Revision {revision}.",
         VerificationConfirmation,
     )
 
@@ -948,7 +942,16 @@ async def verify_kyo_node(
     if not actor:
         raise ToolError("Not verified: no reviewer name was given.")
     event = {"by": actor, "at": now_iso()}
-    if not await _blocking(store.verify_concept, node_id, event):
+    try:
+        saved = await _blocking(
+            store.verify_concept,
+            node_id,
+            event,
+            expected_revision=_review_revision.get(_require_node(node_id)["revision"]),
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if not saved:
         raise ToolError(f"Node {node_id} not found in catalogue.")
     return f"Node {node_id} marked as **Human-Reviewed** by human:{actor}"
 
@@ -965,7 +968,7 @@ async def get_node_trust_status(node_id: str) -> str:
     }[freshness(stale_after)]
     generated = r.get("generated") or {}
     verified = r.get("verified") or []
-    current = current_verifications(verified, generated)
+    current = current_verifications(verified, generated, r.get("revision"))
     earlier = [v for v in current_verifications(verified) if v not in current]
     reviews = ", ".join(f"{v['by']} at {v['at']}" for v in current) or "none current"
     if earlier:

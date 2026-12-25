@@ -74,7 +74,11 @@ class TestWrites:
             "kyo-a", {"by": "alice", "at": "2026-01-01T00:00:00Z"}
         )
         assert frontmatter("kyo-a")["verified"] == [
-            {"by": "human:alice", "at": "2026-01-01T00:00:00Z"}
+            {
+                "by": "human:alice",
+                "at": "2026-01-01T00:00:00Z",
+                "x-kyo-revision": db.get_concept_by_id("kyo-a")["revision"],
+            }
         ]
         assert not store.verify_concept("kyo-missing", {"by": "x"})
 
@@ -480,3 +484,67 @@ async def test_mcp_writes_run_single_refresh(monkeypatch):
     calls = 0
     await update_kyo_node(node_id, title="Twice")
     assert calls == 1
+
+
+def test_reused_path_after_move_survives_merge_and_reindex():
+    from kyo_mcp.merge import merge_bundles
+
+    root = store.bundle_dir()
+    original = path_derived_id("alpha")
+    edit(root / "alpha.md", "---\ntype: concept\n---\nOriginal")
+    store.refresh()
+    store.move_concept(original, "beta")
+    edit(root / "alpha.md", "---\ntype: concept\n---\nSecond")
+    store.refresh()
+    ids = {r["bundle_path"]: r["id"] for r in db.query_catalog()}
+    assert ids["beta"] == original != ids["alpha"]
+    files = {f.name: f.read_bytes() for f in root.glob("*.md")}
+    merged = merge_bundles(files, files, files)
+    assert merged.files.keys() == files.keys()
+    for name, data in merged.files.items():
+        (root / name).write_bytes(data)
+    store.refresh()
+    assert {r["bundle_path"]: r["id"] for r in db.query_catalog()} == ids
+
+
+def test_draft_blocks_update_link_and_delete():
+    save("a", "A")
+    save("b", "B")
+    store.add_link("a", "b", "references")
+    file = file_of("a")
+    draft = "---\ntype: [oops\n---\nDraft"
+    edit(file, draft)
+    with pytest.raises(ValueError, match="differs"):
+        store.update_concept("a", {"tags": ["edited"]})
+    with pytest.raises(ValueError, match="differs"):
+        store.remove_link("a", "b")
+    with pytest.raises(ValueError, match="differs"):
+        store.delete_concept("b")
+    assert file.read_text() == draft
+    assert file_of("b").exists()
+
+
+def test_upgrade_adds_revisions_without_touching_recency():
+    import json
+
+    for n in range(3):
+        store.save_concept(
+            {"id": f"old-{n}", "type": "t", "title": f"Old {n}"}, "x\n", create=True
+        )
+    before = {r["id"]: r["revision"] for r in db.query_catalog()}
+    conn = db.get_connection()
+    with conn:
+        for n in range(3):
+            row = conn.execute(
+                "SELECT metadata FROM knowledge_concepts WHERE id = ?", (f"old-{n}",)
+            ).fetchone()
+            metadata = json.loads(row["metadata"])
+            del metadata[db.REVISION_KEY]
+            conn.execute(
+                "UPDATE knowledge_concepts SET metadata = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(metadata), f"2020-01-0{n + 1} 00:00:00", f"old-{n}"),
+            )
+    assert store.refresh()["unchanged"] == 3
+    rows = db.query_catalog()
+    assert [r["id"] for r in rows] == ["old-2", "old-1", "old-0"]
+    assert {r["id"]: r["revision"] for r in rows} == before

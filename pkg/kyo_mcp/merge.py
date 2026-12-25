@@ -36,6 +36,7 @@ from kyo_mcp.bundle_format import (
     LEGACY_LINKS_KEY,
     RESERVED_FILENAMES,
     allows_root_fallback,
+    available_id,
     declared_version_in,
     is_valid_kyo_id,
     path_derived_id,
@@ -46,7 +47,13 @@ from kyo_mcp.bundle_format import (
     strip_links_block,
 )
 from kyo_mcp.common import GENERATOR, parse_instant
-from kyo_mcp.okf_schema import OKFConcept, blank, current_verifications
+from kyo_mcp.database import content_revision
+from kyo_mcp.okf_schema import (
+    OKFConcept,
+    blank,
+    carry_reviews,
+    current_verifications,
+)
 from kyo_mcp.store import moved_path_fields, normalized_links, render_concept
 
 Files = Dict[str, bytes]
@@ -124,11 +131,15 @@ def _read(files: Files, base: Optional[_Side] = None) -> _Side:
             else min(paths, key=lambda p: (len(p), p))
         )
     notes: Dict[str, _Note] = {}
+    reserved = set(owner)
     for path, (data, concept, body) in parsed.items():
         node_id = concept.id
         if not is_valid_kyo_id(node_id) or owner[node_id] != path:
-            node_id = path_derived_id(path)
-            if concept.id:  # a copy: give it an id of its own
+            node_id = available_id(path, reserved)
+            reserved.add(node_id)
+            if concept.id or node_id != path_derived_id(
+                path
+            ):  # a copy: give it an id of its own
                 concept, data = concept.model_copy(update={"id": node_id}), b""
         links = concept.metadata.pop(KYO_LINKS_KEY, None)
         legacy = concept.metadata.pop(LEGACY_LINKS_KEY, None)
@@ -472,6 +483,12 @@ def _relocator(
         elif not fields and body == note.body and links == note.links:
             return dataclasses.replace(note, path=to)  # its bytes still hold
         concept = OKFConcept.model_validate({**row, **fields})
+        reviews = carry_reviews(
+            row.get("verified"),
+            content_revision(note.concept, note.body),
+            content_revision(concept, body),
+        )
+        concept = OKFConcept.model_validate({**row, **fields, "verified": reviews})
         return _Note(to, b"", concept, body, links)
 
     return relocate

@@ -29,6 +29,7 @@ Safety rules:
 import contextlib
 import errno
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -92,6 +93,7 @@ from kyo_mcp.bundle_format import (
     PATH_FIELD_RELATIONS,
     allows_root_fallback,
     append_links_block,
+    available_id,
     body_link_targets,
     concept_files,
     declared_version,
@@ -112,7 +114,12 @@ from kyo_mcp.bundle_format import (
     strip_links_block,
     suggested_path,
 )
-from kyo_mcp.okf_schema import NotAConceptError, OKFConcept, render_document
+from kyo_mcp.okf_schema import (
+    NotAConceptError,
+    OKFConcept,
+    carry_reviews,
+    render_document,
+)
 
 _lock = threading.RLock()
 # Lock file -> (open descriptor, nesting depth) for the locks this process
@@ -598,6 +605,10 @@ def move_bundle(
     wherever Kyo runs.
     """
     with locked(db_path):
+        if move_journal(db_path).exists():
+            raise InterruptedMove(
+                "Refresh the original bundle to complete its pending move first."
+            )
         target = Path(new_dir).expanduser().resolve()
         record = _root_record(db_path)
         recorded = record.read_text(encoding="utf-8").strip() if record.exists() else ""
@@ -681,6 +692,90 @@ def _check_removals(vanished: List[str], filed: int, root: Path) -> None:
     )
 
 
+class InterruptedMove(RuntimeError):
+    """An outside edit prevents automatic completion of a move."""
+
+
+def move_journal(db_path: Optional[Path] = None) -> Path:
+    return _lock_file(db_path).with_suffix(".move.json")
+
+
+def _check_writable(path: str, root: Path) -> None:
+    """Refuse a move, before its plan is saved, that _resume_move couldn't
+    carry out: a saved plan holds up every refresh until it is finished."""
+    file = root / f"{path}.md"
+    if file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
+        raise ValueError(
+            f"{file} is a symbolic link, which a move can't rewrite, so nothing "
+            "was moved; replace it with a regular file first"
+        )
+    folder = file.parent
+    while not folder.exists() and folder != root:
+        folder = folder.parent
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is a file, not a folder, so nothing was moved")
+    if not os.access(folder, os.W_OK):
+        raise ValueError(f"{folder} isn't writable, so nothing was moved")
+
+
+def _resume_move(root: Path, db_path: Optional[Path]) -> None:
+    """Replay only unfinished writes. Never replace an intervening edit."""
+    journal = move_journal(db_path)
+    if not journal.exists():
+        return
+    pending = json.loads(journal.read_text(encoding="utf-8"))
+    if pending["bundle"] != str(root):
+        raise InterruptedMove(f"Restore the original bundle before resuming {journal}")
+
+    def unfinished(path: str, before: Optional[str], text: Optional[str]) -> bool:
+        file = root / f"{path}.md"
+        if (
+            not is_valid_bundle_path(path)
+            or file.is_symlink()
+            or not file.resolve().is_relative_to(root.resolve())
+        ):
+            raise InterruptedMove(f"Cannot resume move at {file}")
+        actual = (
+            hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else None
+        )
+        after = hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+        if actual == after:
+            return False
+        if actual != before:
+            raise InterruptedMove(
+                f"{file} changed during a move. Save your edits separately and restore the expected version before retrying. Pending plan: {journal}"
+            )
+        return True
+
+    operations = [op for op in pending["operations"] if unfinished(*op)]
+    if (
+        len(operations)
+        and operations[0][1] is None
+        and not concept_file(pending["operations"][-1][0], db_path).exists()
+    ):
+        raise InterruptedMove(
+            "Both move paths are missing. Restore the bundle before retrying."
+        )
+    untouched = len(operations) == len(pending["operations"])
+    for path, before, text in operations:
+        if unfinished(path, before, text):
+            file = root / f"{path}.md"
+            if text is None:
+                remove_file(file, root)
+            else:
+                try:
+                    write_file(file, text)
+                except OSError:
+                    # Nothing to finish: the move just failed.
+                    if untouched and unfinished(path, before, text):
+                        journal.unlink()
+                    raise
+            untouched = False
+    if _lock_file(db_path) not in _actions:
+        _record_outside_edits(db_path)
+    journal.unlink()
+
+
 def refresh(
     db_path: Optional[Path] = None, allow_mass_removal: bool = False
 ) -> Dict[str, Any]:
@@ -693,6 +788,7 @@ def refresh(
     with locked(db_path):
         root = bundle_dir(db_path)
         _check_bundle_root(root, db_path)
+        _resume_move(root, db_path)
         root.mkdir(parents=True, exist_ok=True)
         report: Dict[str, Any] = {
             "bundle": str(root),
@@ -720,16 +816,23 @@ def refresh(
             stamp = (row or {}).get("file_stamp") or {}
             stat = file.stat()
             if (
-                stamp.get("mtime_ns") == stat.st_mtime_ns
+                (row or {}).get("revision")
+                and stamp.get("mtime_ns") == stat.st_mtime_ns
                 and stamp.get("size") == stat.st_size
             ):
                 report["unchanged"] += 1
                 continue
             data = file.read_bytes()
             if row and stamp.get("sha256") == hashlib.sha256(data).hexdigest():
-                db.update_index_metadata(
-                    row["id"], {db.FILE_STAMP_KEY: _stamp(file, data)}, db_path=db_path
-                )
+                values: Dict[str, Any] = {db.FILE_STAMP_KEY: _stamp(file, data)}
+                if not row.get("revision"):
+                    # Indexed before revisions were. Re-indexing would make
+                    # every concept look updated just now.
+                    full = db.get_concept_by_id(row["id"], db_path=db_path) or row
+                    values[db.REVISION_KEY] = db.content_revision(
+                        OKFConcept.model_validate(full), full.get("body_text") or ""
+                    )
+                db.update_index_metadata(row["id"], values, db_path=db_path)
                 report["unchanged"] += 1
                 continue
             changed[path] = (file, data)
@@ -763,13 +866,16 @@ def refresh(
         claimed: Dict[str, str] = {
             r["id"]: p for p, r in by_path.items() if p in files and p not in parsed
         }
+        reserved = set(claimed)
+        reserved.update(c.id for c, *_ in parsed.values() if is_valid_kyo_id(c.id))
         ids: Dict[str, str] = {}
         for path, (concept, _, _, _) in sorted(parsed.items()):
             wanted = concept.id
             if is_valid_kyo_id(wanted) and claimed.get(wanted, path) == path:
                 node_id = wanted
             else:
-                node_id = path_derived_id(path)
+                node_id = available_id(path, reserved)
+                reserved.add(node_id)
                 if wanted:
                     reason = (
                         f"x-kyo-id {wanted!r} is already used by {claimed[wanted]}.md"
@@ -893,6 +999,43 @@ def _index_written_file(
 # --- Writes: change a file, then re-index it ---------------------------------
 
 
+def check_revision(row: Dict[str, Any], expected: Optional[str]) -> None:
+    actual = (row.get("file_stamp") or {}).get("sha256")
+    if expected is not None and expected != actual:
+        raise ValueError(
+            f"Revision conflict for {row['id']}. Read the node again before retrying."
+        )
+
+
+def _check_file(row: Dict[str, Any], db_path: Optional[Path]) -> None:
+    stamp = row.get("file_stamp")
+    if stamp:
+        file = concept_file(row["bundle_path"], db_path)
+        if (
+            not file.is_file()
+            or hashlib.sha256(file.read_bytes()).hexdigest() != stamp["sha256"]
+        ):
+            raise ValueError(
+                f"{file} differs from the index. Finish editing and refresh before retrying."
+            )
+
+
+def check_delete(concept_id: str, db_path: Optional[Path] = None) -> None:
+    with locked(db_path):
+        refresh(db_path)
+        target = db.get_concept_by_id(concept_id, db_path=db_path)
+        if not target:
+            return
+        _check_file(target, db_path)
+        for row in db.query_catalog(db_path=db_path, include_body=False):
+            if any(
+                resolve_link(link["target"], row["bundle_path"])
+                == target["bundle_path"]
+                for link in normalized_links(row.get("file_links"))
+            ):
+                _check_file(row, db_path)
+
+
 def save_concept(
     concept_dict: Dict[str, Any],
     body: Optional[str] = None,
@@ -901,14 +1044,12 @@ def save_concept(
     kyo_links: Optional[List[Dict[str, str]]] = None,
     db_path: Optional[Path] = None,
     _refresh: bool = True,
-    _move_to: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create or replace a concept by writing its file, then index it.
 
     With create=True an existing id raises ConceptExistsError. On a
     replace, verification history is merged (unless merge_history=False),
-    the file keeps its path (move_concept passes `_move_to`, a free path,
-    to change it), and `body` / `kyo_links` default to the current ones.
+    the file keeps its path, and `body` / `kyo_links` default to the current ones.
     Returns the indexed concept.
     """
     with locked(db_path):
@@ -926,6 +1067,8 @@ def save_concept(
         if existing and create:
             raise db.ConceptExistsError(f"Concept {concept.id} already exists")
 
+        if existing:
+            _check_file(existing, db_path)
         if existing and merge_history:
             history = [
                 {k: v for k, v in entry.items() if v is not None}
@@ -950,7 +1093,7 @@ def save_concept(
         rows = db.query_catalog(db_path=db_path, include_body=False)
         root = bundle_dir(db_path)
         old_path = (existing or {}).get("bundle_path")
-        path = _move_to or old_path
+        path = old_path
         if not path:
             taken = {r["bundle_path"] for r in rows if r.get("bundle_path")}
             base = (
@@ -968,8 +1111,6 @@ def save_concept(
         file = root / f"{path}.md"
         text = render_concept(concept, text_body, links, path, _titles(rows))
         write_file(file, text)
-        if old_path and old_path != path:
-            remove_file(concept_file(old_path, db_path), root)
         _index_written_file(file, path, node_id, db_path)
         scoped = {node_id} if old_path == path else None
         _rebuild_links(db_path, changed_ids=scoped)
@@ -1102,7 +1243,7 @@ def move_concept(
                 f"{new} differs from {old} only in letter case, which is the same "
                 "file on a case-insensitive file system; rename it by hand"
             )
-        if _file_identity(concept_file(old, db_path), old) != concept_id:
+        if _file_identity(concept_file(old, db_path), old) is None:
             raise ValueError(
                 f"{old}.md doesn't parse just now; fix it before moving it"
             )
@@ -1153,7 +1294,7 @@ def move_concept(
             changed, other_body, other_links, other_fields = moved(other)
             if not changed:
                 continue
-            if _file_identity(concept_file(path, db_path), path) != other["id"]:
+            if _file_identity(concept_file(path, db_path), path) is None:
                 skipped.append(other["id"])
                 continue
             full = db.get_concept_by_id(other["id"], db_path=db_path) or other
@@ -1167,23 +1308,41 @@ def move_concept(
                     f"moved: {e}"
                 ) from e
 
-        begin_action(f"Move {old} to {new} ({concept_id})", db_path)
-        save_concept(
-            {**row, **fields},
-            body,
-            kyo_links=links,
-            db_path=db_path,
-            _refresh=False,
-            _move_to=new,
-        )
-        for concept_dict, other_body, other_links in plan:
-            save_concept(
-                concept_dict,
-                other_body,
-                kyo_links=other_links,
-                db_path=db_path,
-                _refresh=False,
+        titles = _titles(rows)
+        titles[new] = titles.pop(old)
+        operations = []
+        for item, text, refs in [({**row, **fields}, body, links), *plan]:
+            _check_file(item, db_path)
+            destination = new if item["id"] == concept_id else item["bundle_path"]
+            _check_writable(destination, root)
+            concept = OKFConcept.model_validate(item)
+            reviews = carry_reviews(
+                item.get("verified"),
+                item.get("revision"),
+                db.content_revision(concept, text),
             )
+            concept = OKFConcept.model_validate({**item, "verified": reviews})
+            content = render_concept(concept, text, refs, destination, titles)
+            operations.append(
+                [
+                    destination,
+                    None if destination == new else item["file_stamp"]["sha256"],
+                    content,
+                ]
+            )
+        _check_writable(old, root)
+        operations.append([old, row["file_stamp"]["sha256"], None])
+        message = f"Move {old} to {new} ({concept_id})"
+        if concept_file(new, db_path).exists():
+            raise ValueError(f"{new}.md is already taken")
+        begin_action(message, db_path)
+        write_file(
+            move_journal(db_path),
+            json.dumps(
+                {"bundle": str(root), "message": message, "operations": operations}
+            ),
+        )
+        refresh(db_path)
         updated = [concept_dict["id"] for concept_dict, _, _ in plan]
         return {"from": old, "to": new, "updated": updated, "skipped": skipped}
 
@@ -1193,6 +1352,8 @@ def update_concept(
     changes: Dict[str, Any],
     body: Optional[str] = None,
     db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Apply a partial update. Returns the updated concept, or None if it
     doesn't exist. No changes and no body just marks it recently used."""
@@ -1201,6 +1362,7 @@ def update_concept(
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
             return None
+        check_revision(current, expected_revision)
         if not changes and body is None:
             db.touch_concept(concept_id, db_path=db_path)
             return db.get_concept_by_id(concept_id, db_path=db_path)
@@ -1213,6 +1375,8 @@ def settle_conflicts(
     changes: Optional[Dict[str, Any]] = None,
     body: Optional[str] = None,
     db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """update_concept, also removing what a sync merge left to settle."""
     with locked(db_path):
@@ -1220,6 +1384,7 @@ def settle_conflicts(
         current = db.get_concept_by_id(concept_id, db_path=db_path)
         if current is None:
             return None
+        check_revision(current, expected_revision)
         metadata = dict(current.get("metadata") or {})
         metadata.pop(KYO_CONFLICTS_KEY, None)
         merged = {**current, **(changes or {}), "metadata": metadata, "id": concept_id}
@@ -1230,7 +1395,11 @@ def settle_conflicts(
 
 
 def verify_concept(
-    concept_id: str, event: Dict[str, Any], db_path: Optional[Path] = None
+    concept_id: str,
+    event: Dict[str, Any],
+    db_path: Optional[Path] = None,
+    *,
+    expected_revision: Optional[str] = None,
 ) -> bool:
     """Record a human verification event (§5.2). `by` may be given bare
     ("alice") or already prefixed ("human:alice")."""
@@ -1240,7 +1409,12 @@ def verify_concept(
         if current is None:
             return False
         actor = str(event.get("by", "")).removeprefix("human:")
-        entry = {**event, "by": f"human:{actor}"}
+        revision = current.get("revision")
+        if expected_revision is not None and revision != expected_revision:
+            raise ValueError(
+                "The concept changed during review. Read it again before confirming."
+            )
+        entry = {**event, "by": f"human:{actor}", "x-kyo-revision": revision}
         begin_action(f"Review {current.get('title')} ({concept_id})", db_path)
         save_concept({**current, "verified": [entry]}, db_path=db_path, _refresh=False)
         return True
@@ -1263,6 +1437,7 @@ def delete_concept(
         if row is None:
             return False
         path = row.get("bundle_path")
+        check_delete(concept_id, db_path)
         begin_action(f"Delete {row.get('title')} ({concept_id})", db_path)
         for source in db.query_catalog(db_path=db_path, include_body=False):
             links = normalized_links(source.get("file_links"))

@@ -41,7 +41,10 @@ def review_queue(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     for row in query_catalog(db_path=db_path, include_body=False):
         if not is_current_status(row.get("status")):
             continue
-        if trust_tier(row.get("verified"), row.get("generated")) == "Human-Reviewed":
+        if (
+            trust_tier(row.get("verified"), row.get("generated"), row.get("revision"))
+            == "Human-Reviewed"
+        ):
             continue
         queue.append(
             {
