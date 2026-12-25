@@ -44,7 +44,7 @@ Commands:
     validate_bundle <bundle_dir> [--strict]
     upgrade_bundle [bundle_dir] [--write] [--title T] [--description D]
     move_bundle <new_dir>
-    history init | log [--limit N]
+    history init | log [--limit N] [--since DATE] [--tag T]
     sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
     sync run [--pull-every MINUTES] [--on-problem COMMAND]
@@ -819,6 +819,8 @@ def cmd_upgrade_bundle(args: argparse.Namespace) -> Any:
 
 def cmd_history(args: argparse.Namespace) -> Any:
     """Manage local history and recover one concept at a time."""
+    if (args.since or args.tag) and args.action != "log":
+        raise CommandError("--since and --tag go with history log")
     if args.action in ("show", "restore"):
         from kyo_mcp.recovery import recover
 
@@ -841,6 +843,10 @@ def cmd_history(args: argparse.Namespace) -> Any:
             result = history.init(repo, bundle)
             next_step = sync.offer()
             return {**result, "next": next_step} if next_step else result
+        if args.since or args.tag:
+            from kyo_mcp.changes import changes_since
+
+            return changes_since(args.since, args.tag, args.limit)
         return history.log(repo, bundle, limit=args.limit)
 
 
@@ -1308,7 +1314,22 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["init", "log", "show", "restore"],
         help="init: start it (nothing is recorded until then); log: latest commits",
     )
-    p.add_argument("--limit", type=int, default=20, help="Commits listed by log")
+    p.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="Commits listed by log, or concepts with --since or --tag",
+    )
+    p.add_argument(
+        "--since",
+        metavar="DATE",
+        help="log: what changed since then, one entry for each concept",
+    )
+    p.add_argument(
+        "--tag",
+        action="append",
+        help="log: only concepts with this tag, now or before (repeatable)",
+    )
     p.add_argument("node_id", nargs="?")
     p.add_argument("--at", help="Commit to read")
     p.add_argument("--apply", help="Apply a restore preview token")
