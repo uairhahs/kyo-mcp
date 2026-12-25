@@ -36,6 +36,8 @@ trunk fmt
 - Tests that fail without the change and pass with it, for a bug fix or a
   new behaviour.
 - `uv run pytest`, `uv run pyright` and `trunk check` passing locally.
+- A **How to verify** section: the commands, or a short transcript, that
+  show the change working, so a reviewer can see it for themselves.
 - A line in `CHANGELOG.md` under **Unreleased** if users will notice the
   change.
 
@@ -44,6 +46,11 @@ end-to-end smoke test against it and runs Trunk on every pull request. The
 smoke test (`uv run python scripts/smoke_test.py` in `pkg/`) uses Kyo as a
 person and an agent would, in a throwaway home directory. If your change
 adds a user-facing path, add a step for it there.
+
+If your change touches indexing, search or moves, run
+`uv run python scripts/benchmark.py` in `pkg/`, which takes about half a
+minute. It compares 1,000 and 10,000 made-up notes with a saved baseline.
+Times differ between machines, but the counts of notes read should not grow.
 
 ## AI-assisted contributions
 
@@ -56,14 +63,8 @@ following:
 2. **Validate it carefully.** Read and understand every line you submit.
    You are responsible for the change, not the tool. Be ready to explain
    any part of it in review.
-3. **Test it locally.** Run the full test suite and `trunk check` on your
-   machine, and add tests that cover the new or changed behaviour.
-4. **Trial it for a week.** Use your branch as your everyday Kyo for at
-   least seven days against a real catalogue, with whatever memory
-   systems you normally sync to, and note any problems you hit. Describe
-   how you trialled it in the pull request.
-5. **Re-run the tests at the end of the trial.** Rebase on the latest
-   `main` and confirm the tests still pass before asking for review.
+
+Otherwise it needs what every pull request needs, above.
 
 A pull request that doesn't meet these may be closed, with no judgement on
 the idea itself; you are welcome to reopen it once it does.

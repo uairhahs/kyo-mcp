@@ -5,6 +5,11 @@
 
 <!-- What the change does and why. Link the issue it fixes, if any. -->
 
+## How to verify
+
+<!-- The commands, or a short transcript, that show the change working.
+     A reviewer should be able to run them and see it for themselves. -->
+
 ## Checklist
 
 - [ ] `uv run pytest` passes locally
@@ -19,9 +24,5 @@
 Or, if AI tools helped (see [CONTRIBUTING.md](https://github.com/uairhahs/kyo-mcp/blob/main/CONTRIBUTING.md#ai-assisted-contributions)):
 
 - [ ] I've read and understood every line, and can explain it in review
-- [ ] I trialled this branch as my everyday Kyo for at least seven days without problems
-- [ ] Tests still pass after rebasing on the latest `main` at the end of the trial
 
 **Tools used, and which parts they wrote:**
-
-**How I trialled it:**

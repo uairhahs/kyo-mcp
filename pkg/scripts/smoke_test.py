@@ -292,6 +292,7 @@ def main() -> int:
 
         project = home / "Projects" / "Acme" / "shop"
         (project / ".git").mkdir(parents=True)
+        (project / ".git/HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         memory = (
             home
             / ".claude/projects"

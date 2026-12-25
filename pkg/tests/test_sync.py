@@ -991,3 +991,29 @@ def test_an_edited_passage_stays_a_line_of_its_own(pair):
     number = next(e["number"] for e in listing["conflicts"] if e["field"] == "body")
     resolve("kyo-0", number, edit="Both.", revision=listing["revision"], db_path=b.db)
     assert b.body("kyo-0") == "Both.\n\nTwo 0.\n"
+
+
+def test_catching_up_counts_both_devices_changes_once(pair):
+    from kyo_mcp.changes import changes_since
+
+    a, b = pair
+    a.edit("kyo-0", "One, a.\n\nTwo 0.\n")
+    b.edit("kyo-0", "One 0.\n\nTwo, b.\n")
+    a.edit("kyo-1", "Only a.\n")
+    store.delete_concept("kyo-2", db_path=a.db)
+    b.add("kyo-new", "New.\n")
+    settle(a, b)
+    expected = {
+        "kyo-0": ["edited"],
+        "kyo-1": ["edited"],
+        "kyo-2": ["deleted"],
+        "kyo-new": ["created"],
+    }
+    for device in (a, b):
+        found = {
+            c["id"]: c for c in changes_since(limit=50, db_path=device.db)["concepts"]
+        }
+        assert {i: c["changes"] for i, c in found.items()} == expected
+        assert len(found["kyo-1"]["commits"]) == 1
+        # Each side's edit, and the merge that holds both.
+        assert len(found["kyo-0"]["commits"]) == 3

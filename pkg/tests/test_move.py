@@ -277,6 +277,45 @@ def test_intervening_edit_pauses_move(monkeypatch):
     assert "new.md" in text_of("b")
 
 
+def test_an_edit_while_the_move_is_worked_out_stops_it_cleanly(monkeypatch):
+    save("a", "Alpha")
+    for other in ("b", "c"):
+        save(other, other, "[A](alpha.md)")
+    file = store.concept_file(path_of("c"))
+    edited = file.read_bytes() + b"\nJust typed.\n"
+    untouched = text_of("b")
+    real = store.begin_action
+
+    def edit_then_begin(*args):
+        real(*args)
+        file.write_bytes(edited)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "begin_action", edit_then_begin)
+        with pytest.raises(ValueError, match="differs from the index"):
+            store.move_concept("a", "concept/new")
+    assert file.read_bytes() == edited and text_of("b") == untouched
+    assert_nothing_moved("concept/alpha")
+
+
+def test_an_edit_during_the_writes_is_never_overwritten(monkeypatch):
+    save("a", "Alpha")
+    save("b", "Beta", "[A](alpha.md)")
+    file = store.concept_file(path_of("b"))
+    real = store.write_file
+
+    def edit_after_first_write(target, content):
+        real(target, content)
+        if target.name == "new.md":
+            file.write_bytes(b"outside edit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "write_file", edit_after_first_write)
+        with pytest.raises(store.InterruptedMove):
+            store.move_concept("a", "concept/new")
+    assert file.read_bytes() == b"outside edit"
+
+
 def assert_nothing_moved(path):
     assert not store.move_journal().exists()
     assert path_of("a") == path

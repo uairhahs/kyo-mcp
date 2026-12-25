@@ -8,7 +8,7 @@
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.15" src="https://img.shields.io/badge/version-0.3.15-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.16" src="https://img.shields.io/badge/version-0.3.16-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
@@ -214,6 +214,23 @@ sync pauses. Save your edits separately before restoring the expected
 version and running `kyo-cli refresh`. The temporary plan contains note
 text, so keep it private.
 
+### Catch up after time away
+
+```bash
+kyo-cli history log --since 2026-01-31 --tag acme
+```
+
+This lists each note that changed since then once, however many commits
+touched it, latest first: `created`, `renamed`, `moved`, `retired`,
+`reinstated`, `edited` or `deleted`, with its old title and path. `details`
+means only its tags, links, sources or reviews changed. A tag also finds
+notes that had it and were deleted or lost it. Without `--since`, it covers
+the whole history. To read a deleted note, take the first of its `commits`
+and add `^`: `kyo-cli history show ID --at COMMIT^`.
+
+Changes go by the date they were committed. An edit made on another device,
+or in an editor, may be committed later than it was written.
+
 ### Recover one note
 
 Pick a commit from `kyo-cli history log`. Use the concept ID even if the
@@ -325,7 +342,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.15
+  by: kyo-mcp/0.3.16
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -535,7 +552,7 @@ import_bundle <dir>
 validate_bundle <dir> [--strict]
 upgrade_bundle [dir] [--write] [--title T] [--description D]
 move_bundle <new_dir>
-history init | log [--limit N]
+history init | log [--limit N] [--since DATE] [--tag T]
 history show <id> --at COMMIT
 history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
