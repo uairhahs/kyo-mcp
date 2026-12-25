@@ -63,6 +63,7 @@ import asyncio
 import inspect
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -850,17 +851,36 @@ def cmd_history(args: argparse.Namespace) -> Any:
         return history.log(repo, bundle, limit=args.limit)
 
 
+def _stop_on_signal() -> threading.Event:
+    """An event that SIGINT and SIGTERM set.
+
+    Not from the handler itself: Event.set takes a lock, and the handler
+    runs in the main thread, which may hold that lock already, waiting for
+    the event or handling another signal. systemd and uvx each send one, so
+    two at once are normal. SimpleQueue.put is safe there."""
+    import queue
+    import signal
+
+    stopped = threading.Event()
+    signals: "queue.SimpleQueue[None]" = queue.SimpleQueue()
+
+    def forward() -> None:
+        signals.get()
+        stopped.set()
+
+    threading.Thread(target=forward, name="kyo-stop", daemon=True).start()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: signals.put(None))
+    return stopped
+
+
 def _sync_run(args: argparse.Namespace) -> Any:
     import logging
-    import signal
-    import threading
 
     from kyo_mcp import sync
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    stopped = threading.Event()
-    for name in (signal.SIGINT, signal.SIGTERM):  # finish the sync under way
-        signal.signal(name, lambda *_: stopped.set())
+    stopped = _stop_on_signal()  # it finishes the sync under way
     sync.watch(
         pull_every=max(args.pull_every, 0) * 60,
         on_problem=args.on_problem,
