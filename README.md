@@ -482,6 +482,10 @@ For concurrent editing, pass the revision from a Markdown or section read as
 from `get_concept` and `update_concept --expected-revision`. A changed file
 causes a conflict. Read it again before retrying.
 
+`create_concept` and `update_concept` read a longer body from a file with
+`--content-file PATH`, or from stdin with `--content-file -`. Empty input is
+refused, so a failed command in a pipe can't wipe a note.
+
 `kyo-cli` works on the same catalogue, prints JSON, and exits 1 with a JSON
 error on failure. It starts fast enough to call from scripts and agent
 harnesses.
@@ -495,10 +499,11 @@ briefing PROJECT [--budget CHARACTERS] [--include-global]
 impact ID [--depth N] [--relation NAME ...] [--limit N]
 conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
-create_concept <title> <summary> [--content TEXT] [--type T] [--tag T]
-               [--source S] [--status S] [--stale-after D] [--superseded-by ID]
+create_concept <title> <summary> [--content TEXT | --content-file PATH]
+               [--type T] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                [--resource-uri URI]
-update_concept <id> [--expected-revision REV] [--title T] [--summary D] [--content TEXT] [--type T]
+update_concept <id> [--expected-revision REV] [--title T] [--summary D]
+               [--content TEXT | --content-file PATH] [--type T]
                [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]

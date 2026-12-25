@@ -11,6 +11,8 @@
   that depend on one, with the path that connects them.
 - `d` in `kyo-cli review` shows what changed since the last human review, when
   the local history has the reviewed text.
+- `--content-file PATH` in `kyo-cli create_concept` and `update_concept` reads
+  the body from a file, or from stdin with `-`.
 - `--projects-dir` for `import_claude_memory` and `hook session-start`, and
   `KYO_PROJECTS_DIR`, name the folders projects live in.
 

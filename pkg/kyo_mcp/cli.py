@@ -10,10 +10,11 @@ Commands:
     query_catalog <query> [...]                           (alias of search_concepts)
     stats [--tag-limit N]
     get_concept <concept_id>
-    create_concept <label> <summary> [--content TEXT] [--type TYPE] [--tag T]
-                   [--source S] [--status S] [--stale-after D] [--superseded-by ID]
+    create_concept <label> <summary> [--content TEXT | --content-file PATH]
+                   [--type TYPE] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
                    [--resource-uri URI]
-    update_concept <concept_id> [--title T] [--summary D] [--content TEXT] [--type T]
+    update_concept <concept_id> [--title T] [--summary D]
+                   [--content TEXT | --content-file PATH] [--type T]
                    [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                    [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
     create_link <source_id> <target_id> <link_type>
@@ -60,6 +61,7 @@ import asyncio
 import inspect
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from kyo_mcp import store
@@ -232,8 +234,42 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
     return f"/{replacement['bundle_path']}.md"
 
 
+def _read_content(source: str) -> str:
+    """The body in a file, or on stdin for "-". Kyo gives a concept without
+    a body a default one, so empty input is refused: a command that failed
+    upstream in a pipe must not wipe a note."""
+    name = "stdin" if source == "-" else source
+    try:
+        data = sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+        # Bodies are stored with LF, as they are when read from the bundle.
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    except OSError as e:
+        raise CommandError(f"Can't read {name}: {e.strerror or e}") from e
+    except UnicodeDecodeError as e:
+        raise CommandError(f"{name} is not UTF-8 text") from e
+    if not text.strip():
+        raise CommandError(
+            f"{name} is empty; nothing was written. For the default body, leave "
+            "out --content-file when creating, or update with --content ''"
+        )
+    return text
+
+
+def add_content(p: argparse.ArgumentParser, *names: str) -> None:
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(*names, dest="content", default=None, help="Markdown body")
+    group.add_argument(
+        "--content-file",
+        default=None,
+        metavar="PATH",
+        help="Read the Markdown body from a file, or from stdin with -",
+    )
+
+
 def cmd_create_concept(args: argparse.Namespace) -> Any:
     """Create a new concept."""
+    if args.content_file is not None:
+        args.content = _read_content(args.content_file)
     concept_dict: dict[str, Any] = {
         "id": new_node_id(),
         "type": args.type,
@@ -263,6 +299,9 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:
     """Apply a partial update to an existing concept."""
+    if args.content_file is not None:
+        # Before taking the lock: stdin may be slow to finish.
+        args.content = _read_content(args.content_file)
     with store.locked():
         store.refresh()
         current = get_concept_by_id(args.concept_id)
@@ -282,7 +321,7 @@ def _apply_update(args: argparse.Namespace, current: dict[str, Any]) -> Any:
             or args.old_text == args.new_text
         ):
             raise CommandError(
-                "Pass distinct --old-text and --new-text together without --content"
+                "Pass distinct --old-text and --new-text together without --content or --content-file"
             )
         args.content = replace_once(
             args.concept_id,
@@ -994,7 +1033,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("create_concept")
     p.add_argument("label")
     p.add_argument("summary")
-    p.add_argument("--content", default=None, help="Markdown body")
+    add_content(p, "--content")
     p.add_argument("--type", default="concept")
     p.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
     p.add_argument(
@@ -1025,7 +1064,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add-tag", action="append", default=[])
     p.add_argument("--remove-tag", action="append", default=[])
     p.add_argument("--expected-revision", help="Require this file revision")
-    p.add_argument("--content", "--body", dest="content", default=None)
+    add_content(p, "--content", "--body")
     p.add_argument("--type", default=None)
     p.add_argument("--tag", action="append", default=None, help="Replace tags")
     p.add_argument("--clear-tags", action="store_true", help="Remove all tags")
