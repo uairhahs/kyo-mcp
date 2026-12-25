@@ -293,3 +293,20 @@ async def test_hook_can_leave_out_the_maintenance_line(tmp_path, capsys, monkeyp
     assert await cli_run(["hook", "session-start", "--no-maintenance"]) == 0
     out = capsys.readouterr().out
     assert "additionalContext" in out and "Kyo upkeep waiting" not in out
+
+
+def test_import_update_passes_over_a_concept_being_edited(memory):
+    created = import_memory([memory])["created"]
+    for file in memory.glob("*.md"):
+        if file.name != "MEMORY.md":
+            file.write_text(file.read_text(encoding="utf-8") + "\nMore.\n", "utf-8")
+    busy = next(c["id"] for c in created if "main" in c["title"])
+    draft = store.concept_file(db.get_concept_by_id(busy)["bundle_path"])
+    draft.write_text("---\ntype: [\n---\nDraft\n", encoding="utf-8")
+
+    report = import_memory([memory], update=True)
+
+    assert [s["id"] for s in report["skipped"]] == [busy]
+    assert "differs from the index" in report["skipped"][0]["error"]
+    assert {u["id"] for u in report["updated"]} == {c["id"] for c in created} - {busy}
+    assert "Draft" in draft.read_text(encoding="utf-8")

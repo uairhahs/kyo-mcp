@@ -287,6 +287,8 @@ BUNDLE_PATH_KEY = "_kyo_bundle_path"
 # `x-kyo-links` entries, from which the links table is rebuilt.
 FILE_STAMP_KEY = "_kyo_file"
 FILE_LINKS_KEY = "_kyo_links"
+# content_revision of the row, which reviews are bound to.
+REVISION_KEY = "_kyo_revision"
 
 
 class ConceptExistsError(ValueError):
@@ -336,6 +338,12 @@ def _sync_concept_tags(
             "INSERT OR IGNORE INTO concept_tags (concept_id, tag) VALUES (?, ?)",
             pairs,
         )
+
+
+def content_revision(concept: OKFConcept, body: str) -> str:
+    """The review fingerprint shared by indexing and historical lookups."""
+    content = [concept.type, concept.title, concept.description, body.rstrip("\n")]
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
 
 
 def create_concept(
@@ -390,14 +398,8 @@ def create_concept(
             validated = validated.model_copy(
                 update={"bundle_path": stored[BUNDLE_PATH_KEY]}
             )
-        content = [
-            validated.type,
-            validated.title,
-            validated.description,
-            markdown_body.rstrip("\n"),
-        ]
         internal: Dict[str, Any] = {
-            "_kyo_revision": hashlib.sha256(json.dumps(content).encode()).hexdigest()
+            REVISION_KEY: content_revision(validated, markdown_body)
         }
         if file_stamp is not None:
             internal[FILE_STAMP_KEY] = file_stamp
@@ -585,7 +587,7 @@ def _deserialize_concept(row: sqlite3.Row) -> Dict[str, Any]:
         row_dict["tags"] = []
 
     metadata = _load_json(row_dict.get("metadata"))
-    row_dict["revision"] = metadata.pop("_kyo_revision", None)
+    row_dict["revision"] = metadata.pop(REVISION_KEY, None)
     row_dict["generated"] = metadata.pop("generated", None)
     row_dict["verified"] = metadata.pop("verified", [])
     row_dict["sources"] = metadata.pop("sources", [])
@@ -848,7 +850,7 @@ def catalogue_stats(
     ).fetchall():
         meta = _load_json(raw_meta)
         tier = trust_tier(
-            meta.get("verified"), meta.get("generated"), meta.get("_kyo_revision")
+            meta.get("verified"), meta.get("generated"), meta.get(REVISION_KEY)
         )
         tiers[tier] += 1
         freshness_counts[freshness(meta.get("stale_after"))] += 1

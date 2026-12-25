@@ -180,6 +180,22 @@ def current_verifications(
     return current
 
 
+def carry_reviews(verified: Any, before: Optional[str], after: str) -> Any:
+    """`verified` for a concept whose links were rewritten by a move. What
+    the reviewer read hasn't changed, so a review of the text as it was
+    counts for the rewritten one. Reviews of any other text are kept as is."""
+    if not before or before == after or not isinstance(verified, list):
+        return verified
+    return [
+        (
+            {**event, "x-kyo-revision": after}
+            if isinstance(event, dict) and event.get("x-kyo-revision") == before
+            else event
+        )
+        for event in verified
+    ]
+
+
 def trust_tier(
     verified: Any, generated: Any = None, revision: Optional[str] = None
 ) -> TrustTier:

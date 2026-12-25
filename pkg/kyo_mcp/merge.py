@@ -47,7 +47,13 @@ from kyo_mcp.bundle_format import (
     strip_links_block,
 )
 from kyo_mcp.common import GENERATOR, parse_instant
-from kyo_mcp.okf_schema import OKFConcept, blank, current_verifications
+from kyo_mcp.database import content_revision
+from kyo_mcp.okf_schema import (
+    OKFConcept,
+    blank,
+    carry_reviews,
+    current_verifications,
+)
 from kyo_mcp.store import moved_path_fields, normalized_links, render_concept
 
 Files = Dict[str, bytes]
@@ -477,6 +483,12 @@ def _relocator(
         elif not fields and body == note.body and links == note.links:
             return dataclasses.replace(note, path=to)  # its bytes still hold
         concept = OKFConcept.model_validate({**row, **fields})
+        reviews = carry_reviews(
+            row.get("verified"),
+            content_revision(note.concept, note.body),
+            content_revision(concept, body),
+        )
+        concept = OKFConcept.model_validate({**row, **fields, "verified": reviews})
         return _Note(to, b"", concept, body, links)
 
     return relocate
