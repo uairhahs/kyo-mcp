@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `kyo-cli sync run` could hang when told to stop, until the service manager
+  killed it, if two stop signals arrived together.
+
 ## 0.3.16 (2026-12-25)
 
 ### Added

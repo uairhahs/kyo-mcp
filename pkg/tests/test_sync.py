@@ -785,6 +785,25 @@ def test_the_run_command_ends_cleanly_on_sigterm(pair):
     assert process.returncode == 0 and json.loads(out) == {"stopped": True}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM to catch")
+def test_a_stop_signal_never_waits_for_a_lock_its_own_thread_holds():
+    """Two signals at once used to hang `sync run` now and then. Holding the
+    event's lock while they arrive makes that certain, not a matter of luck."""
+    code = """
+import os, signal
+from kyo_mcp.cli import _stop_on_signal
+stopped = _stop_on_signal()
+with stopped._cond:
+    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signal.SIGTERM)
+print(stopped.wait(10))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
+    assert done.stdout == "True\n", done.stderr
+
+
 def test_restore_deleted_note_on_another_device(pair):
     from kyo_mcp.recovery import recover
 
