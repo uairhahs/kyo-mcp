@@ -7,13 +7,19 @@ importing the MCP SDK alone (via mcp_server) used to cost it ~0.65s.
 import datetime
 import re
 import uuid
-from typing import Literal, Optional
+from typing import Literal, Optional, Tuple
 
 from kyo_mcp import __version__ as VERSION
 
 # The actor stamped into `generated.by`. OKF §7: agents and tools use
 # `<producer>/<version>`; `process:<id>` is reserved for automated processes.
 GENERATOR = f"kyo-mcp/{VERSION}"
+
+
+def release_number(version: str) -> Tuple[int, ...]:
+    """A version's release number, to compare: (0, 3, 16). Empty if it has none."""
+    found = re.match(r"\d+(\.\d+)*", version)
+    return tuple(int(n) for n in found[0].split(".")) if found else ()
 
 
 def now_iso() -> str:

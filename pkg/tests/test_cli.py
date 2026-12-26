@@ -474,3 +474,34 @@ async def test_content_file_refuses_bad_input_before_writing(
     assert concept["body_text"] == "keep"
     _, stats, _ = await run_cli(capsys, "stats")
     assert stats["concepts"] == 1
+
+
+async def test_create_concept_with_links(capsys):
+    _, out, _ = await run_cli(capsys, "create_concept", "Target", "T")
+    target = out["concept_id"]
+    code, out, _ = await run_cli(
+        capsys, "create_concept", "New", "N", "--link", f"{target}=depends_on"
+    )
+    assert code == 0 and out["links"] == 1
+    _, links, _ = await run_cli(capsys, "get_links", out["concept_id"])
+    assert target in json.dumps(links) and "depends_on" in json.dumps(links)
+    code, _, _ = await run_cli(
+        capsys, "create_concept", "Never", "N", "--link", "kyo-missing"
+    )
+    assert code == 1
+    _, stats, _ = await run_cli(capsys, "stats")
+    assert stats["concepts"] == 2 and stats["version"]
+
+
+async def test_doctor_reports_versions_and_a_refused_sync(capsys):
+    from kyo_mcp import store
+
+    await run_cli(capsys, "create_concept", "A", "B")
+    _, out, _ = await run_cli(capsys, "doctor")
+    assert out["ok"] and out["version"]["running"] == out["version"]["newest_used"]
+    assert not out["sync"]["refused"]
+    await run_cli(capsys, "sync", "refuse", "--reason", "Resilio does it")
+    store.version_record().write_text("999.0.0\n")
+    _, out, _ = await run_cli(capsys, "doctor")
+    assert out["sync"]["refused_reason"] == "Resilio does it"
+    assert [p["code"] for p in out["problems"]] == ["outdated_kyo"]

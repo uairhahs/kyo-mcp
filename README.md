@@ -270,6 +270,16 @@ usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 If you already added a remote to the history yourself, `kyo-cli sync setup
 --device laptop` without a URL uses that one.
 
+If another tool already syncs a device's notes, stop anyone, an agent
+included, from setting sync up there too:
+
+```bash
+kyo-cli sync refuse --reason "Resilio syncs these notes"
+```
+
+`sync setup` and `sync join` then fail with that reason, and `doctor` shows
+it. `kyo-cli sync allow` undoes it.
+
 ### Preview changes and resolve conflicts
 
 Use `kyo-cli sync now --preview` or `kyo-cli sync join URL --preview`.
@@ -406,7 +416,7 @@ lookup when a tag has no matches.
 
 | Tool                 | What it does                                                                                                                                                   |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`                                                       |
+| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                              |
 | `get_kyo_node`       | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
 | `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
 | `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
@@ -492,7 +502,8 @@ Run `kyo-cli doctor` to check which bundle, index and history paths are
 active and whether sync needs attention. It works offline and skips
 refresh and background sync. Read the JSON `ok` and `problems` fields
 for the result. The output includes local paths, so check them before
-sharing it. It omits note contents, remote URLs and raw sync errors.
+sharing it. It also says when a newer Kyo has used the catalogue: a server
+keeps the version it started with until you restart it. It omits note contents, remote URLs and raw sync errors.
 
 For concurrent editing, pass the revision from a Markdown or section read as
 `expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`
@@ -528,7 +539,7 @@ conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT | --content-file PATH]
                [--type T] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
-               [--resource-uri URI]
+               [--resource-uri URI] [--link ID[=RELATION]]
 update_concept <id> [--expected-revision REV] [--title T] [--summary D]
                [--content TEXT | --content-file PATH] [--type T]
                [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
@@ -557,6 +568,7 @@ history show <id> --at COMMIT
 history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
 sync now [--preview | --apply TOKEN] [--allow-mass-removal] [--allow-secrets] | status | stop
+sync refuse --reason TEXT | allow
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
 import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
                      [--dry-run] [--update]

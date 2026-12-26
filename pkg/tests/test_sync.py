@@ -1036,3 +1036,37 @@ def test_catching_up_counts_both_devices_changes_once(pair):
         assert len(found["kyo-1"]["commits"]) == 1
         # Each side's edit, and the merge that holds both.
         assert len(found["kyo-0"]["commits"]) == 3
+
+
+class TestRefused:
+    def test_setup_and_join_give_the_reason(self, new, remote):
+        a = new("a")
+        a.add("kyo-a")
+        sync.refuse("Resilio syncs\nthese", a.db)
+        for attempt in (
+            lambda: sync.setup(remote, "a", a.db),
+            lambda: sync.setup(None, "a", a.db),
+            lambda: sync.join(remote, "a", a.db),
+        ):
+            with pytest.raises(sync.SyncError, match="Resilio syncs these"):
+                attempt()
+        assert not sync.configured(a.db) and sync.offer(a.db) == ""
+        assert sync.status(a.db)["refused"] == "Resilio syncs these"
+        assert sync.allow(a.db)["was_refused"]
+        assert sync.setup(remote, "a", a.db)["pushed"]
+
+    def test_it_needs_a_reason_and_a_device_that_does_not_sync(self, pair, new):
+        with pytest.raises(sync.SyncError, match="reason"):
+            sync.refuse(" ", new("c").db)
+        with pytest.raises(sync.SyncError, match="sync stop"):
+            sync.refuse("why", pair[0].db)
+
+
+def test_an_outdated_service_is_told_to_the_user(pair, monkeypatch):
+    a, _ = pair
+    told = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: told.append(command))
+    store.version_record(a.db).write_text("999.0.0\n")
+    sync._tell(a.db, "tell")
+    sync._tell(a.db, "tell")
+    assert len(told) == 1 and "999.0.0" in told[0][2]

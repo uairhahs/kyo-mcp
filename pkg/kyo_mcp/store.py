@@ -114,6 +114,7 @@ from kyo_mcp.bundle_format import (
     strip_links_block,
     suggested_path,
 )
+from kyo_mcp.common import VERSION, release_number
 from kyo_mcp.okf_schema import (
     NotAConceptError,
     OKFConcept,
@@ -548,6 +549,41 @@ def _root_record(db_path: Optional[Path]) -> Path:
     return path.expanduser().resolve().with_suffix(".bundle-root")
 
 
+def version_record(db_path: Optional[Path] = None) -> Path:
+    """The file beside the database naming the newest Kyo that has used it."""
+    path = Path(db_path) if db_path is not None else db.default_db_path()
+    return path.expanduser().resolve().with_suffix(".newest-version")
+
+
+def newest_version(db_path: Optional[Path] = None) -> Optional[str]:
+    try:
+        recorded = version_record(db_path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    return recorded if release_number(recorded) else None
+
+
+def _record_version(db_path: Optional[Path]) -> None:
+    newest = newest_version(db_path)
+    if newest is None or release_number(VERSION) > release_number(newest):
+        try:
+            write_file(version_record(db_path), f"{VERSION}\n")
+        except OSError:  # only a hint: never a reason to fail
+            pass
+
+
+def outdated(db_path: Optional[Path] = None) -> str:
+    """One line if a newer Kyo than this process has used the catalogue,
+    else "". A long-running process keeps the version it started with."""
+    newest = newest_version(db_path)
+    if newest is None or release_number(newest) <= release_number(VERSION):
+        return ""
+    return (
+        f"this Kyo process runs {VERSION}, but {newest} has used the same "
+        "catalogue. Restart it, and upgrade Kyo if that doesn't help."
+    )
+
+
 def _check_bundle_root(root: Path, db_path: Optional[Path]) -> None:
     """Refuse to refresh an index from a bundle other than its own.
 
@@ -791,6 +827,7 @@ def refresh(
     with locked(db_path):
         root = bundle_dir(db_path)
         _check_bundle_root(root, db_path)
+        _record_version(db_path)
         _resume_move(root, db_path)
         root.mkdir(parents=True, exist_ok=True)
         report: Dict[str, Any] = {
@@ -1475,6 +1512,25 @@ def delete_concept(
         db.delete_concept(concept_id, db_path=db_path, tombstone=tombstone)
         _rebuild_links(db_path)
         return True
+
+
+def link_entries(
+    links: List[Tuple[str, str]], db_path: Optional[Path] = None
+) -> List[Dict[str, str]]:
+    """`x-kyo-links` entries for (target id, relation) pairs. Raises KeyError
+    if a target is unknown. Call it under the lock, after a refresh, so the
+    paths still hold when they are written."""
+    rows = {i: db.get_concept_by_id(i, db_path=db_path) for i, _ in links}
+    missing = [i for i, row in rows.items() if row is None]
+    if missing:
+        raise KeyError(f"Concept(s) not found: {', '.join(missing)}")
+    return normalized_links(
+        [
+            {"rel": relation, "target": f"/{row['bundle_path']}.md"}
+            for i, relation in links
+            if (row := rows[i])
+        ]
+    )
 
 
 def add_link(

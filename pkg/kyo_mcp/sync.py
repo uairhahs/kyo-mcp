@@ -110,6 +110,51 @@ def configured(db_path: Optional[Path] = None) -> bool:
     return (store.history_repository(db_path) / history.DEVICE_FILE).is_file()
 
 
+def _refusal_file(db_path: Optional[Path]) -> Path:
+    return _data_dir(db_path) / "sync-refused"
+
+
+def refusal(db_path: Optional[Path] = None) -> Optional[str]:
+    """Why sync must not be set up on this device, or None if it may be. A
+    file that can't be read still refuses."""
+    file = _refusal_file(db_path)
+    if not file.exists():
+        return None
+    try:
+        reason = file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        reason = ""
+    return reason or "no reason was given"
+
+
+def refuse(reason: str, db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Make `setup` and `join` fail on this device, for one whose notes
+    another tool already syncs."""
+    if configured(db_path):
+        raise SyncError("this device syncs; run `kyo-cli sync stop` first")
+    reason = " ".join(reason.split())
+    if not reason:
+        raise SyncError("give a reason: it is what someone who tries setup will see")
+    store.write_file(_refusal_file(db_path), f"{reason}\n")
+    return {"refused": True, "reason": reason}
+
+
+def allow(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Undo `refuse`."""
+    was = refusal(db_path) is not None
+    _refusal_file(db_path).unlink(missing_ok=True)
+    return {"refused": False, "was_refused": was}
+
+
+def _check_allowed(db_path: Optional[Path]) -> None:
+    reason = refusal(db_path)
+    if reason is not None:
+        raise SyncError(
+            f"sync is refused on this device: {reason}. Only the user should "
+            "change that, with `kyo-cli sync allow`."
+        )
+
+
 # --- Git -----------------------------------------------------------------------
 
 
@@ -790,6 +835,7 @@ def _connect(
     join: bool,
     expected: Optional[str] = None,
 ) -> Dict[str, Any]:
+    _check_allowed(db_path)
     if configured(db_path):
         raise SyncError("this device already syncs; `kyo-cli sync stop` disconnects it")
     if not _DEVICE.fullmatch(device):
@@ -857,6 +903,7 @@ def setup(
 ) -> Dict[str, Any]:
     """Start syncing: put this device's catalogue in an empty remote. With no
     URL, use the one remote the user already added to the history."""
+    _check_allowed(db_path)
     if not url:
         remotes = own_remotes(db_path)
         if len(remotes) != 1:
@@ -870,7 +917,7 @@ def setup(
 
 def offer(db_path: Optional[Path] = None) -> str:
     """How to have the history pushed, for someone who has only started one."""
-    if configured(db_path):
+    if configured(db_path) or refusal(db_path) is not None:
         return ""
     remotes = own_remotes(db_path)
     if len(remotes) == 1:
@@ -913,7 +960,8 @@ def stop(db_path: Optional[Path] = None) -> Dict[str, Any]:
 def status(db_path: Optional[Path] = None) -> Dict[str, Any]:
     """How syncing is going, without contacting the remote."""
     if not configured(db_path):
-        return {"configured": False}
+        reason = refusal(db_path)
+        return {"configured": False, **({"refused": reason} if reason else {})}
     repo = _Repo(db_path, interactive=False)
     remote = repo.commit_id(TRACKING)
     since = f"{TRACKING}..HEAD" if remote else "HEAD"
@@ -1023,6 +1071,8 @@ def _tell(db_path: Optional[Path], command: str) -> None:
     """Run the user's command for a problem: once for each, then once a day
     while it lasts."""
     message = problem(db_path)
+    if not message and (old := store.outdated(db_path)):
+        message = f"Kyo sync is out of date: {old}"
     state = _load_state(db_path)
     if not message:
         if state.get("told"):
@@ -1065,6 +1115,7 @@ def watch(
     seen: Optional[FrozenSet[Tuple[str, int, int]]] = None
     next_try = 0.0
     failures = 0
+    warned = False
     while not stopped.is_set() and configured(db_path):
         now = _snapshot(bundle)
         if seen is not None and now != seen:
@@ -1092,6 +1143,9 @@ def watch(
                 if result["pushed"] or result["received"] or result["removed"]:
                     _log.info("Kyo sync: %s", json.dumps(result))
             next_try = time.monotonic() + wait
+            if not warned and (old := store.outdated(db_path)):
+                warned = True
+                _log.warning("Kyo sync: %s", old)
             if on_problem:
                 _tell(db_path, on_problem)
         stopped.wait(POLL)
@@ -1122,11 +1176,14 @@ __all__ = [
     "SyncError",
     "Worker",
     "after_command",
+    "allow",
     "automatic",
     "configured",
     "join",
     "offer",
     "problem",
+    "refusal",
+    "refuse",
     "setup",
     "status",
     "stop",
