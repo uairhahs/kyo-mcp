@@ -24,6 +24,8 @@
 ### Changed
 
 - Tools that take `node_id` also accept `id`.
+- `doctor` and the diff in `review` say how to start a history on a device
+  that has none, and what doesn't work without one.
 - Search results and project briefings show a trust tier only when there is a
   current review. No tier means unverified.
 - The review queue puts notes shown in every project (tagged `global`, or of
