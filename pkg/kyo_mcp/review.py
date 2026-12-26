@@ -105,7 +105,10 @@ def review_diff(row: Dict[str, Any]) -> str:
         raise ValueError("The last review has no content fingerprint.")
     repo = sync._Repo(None, interactive=False)
     if not repo.path.is_dir():
-        raise ValueError("Local history is disabled.")
+        raise ValueError(
+            "This device keeps no history, so there is no diff. kyo-cli history "
+            "init starts one, for changes made from then on."
+        )
 
     def lines(note: OKFConcept, body: str) -> list[str]:
         header = [

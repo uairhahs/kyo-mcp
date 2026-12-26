@@ -202,7 +202,10 @@ kyogit show <commit>
 kyogit revert <commit>   # undo one action
 ```
 
-It is local to the device until you turn on sync.
+It is local to the device until you turn on sync, and it doesn't need sync.
+If another tool, such as Syncthing, copies your notes between devices, run
+`history init` on each device where you want a history. Each records its own,
+from that day on, including the changes the other tool brings in.
 
 Moves also work with history disabled. Before changing files Kyo records
 the intended writes beside the index. After an interruption, the next
@@ -509,7 +512,8 @@ active and whether sync needs attention. It works offline and skips
 refresh and background sync. Read the JSON `ok` and `problems` fields
 for the result. The output includes local paths, so check them before
 sharing it. It also says when a newer Kyo has used the catalogue: a server
-keeps the version it started with until you restart it. It omits note contents, remote URLs and raw sync errors.
+keeps the version it started with until you restart it. If the device keeps
+no history, `history.next` says what that turns off and how to start one. It omits note contents, remote URLs and raw sync errors.
 
 For concurrent editing, pass the revision from a Markdown or section read as
 `expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`

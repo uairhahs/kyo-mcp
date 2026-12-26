@@ -8,6 +8,12 @@ from kyo_mcp import database as db
 from kyo_mcp import store, sync
 from kyo_mcp.common import VERSION, parse_instant
 
+HISTORY_OFF = (
+    "This device keeps no history, so history log, show and restore and the "
+    "diff in review don't work here. kyo-cli history init starts one. It needs "
+    "git, but not sync, and records changes from then on."
+)
+
 
 def diagnose() -> dict[str, Any]:
     index = db.default_db_path().expanduser().resolve()
@@ -91,6 +97,8 @@ def diagnose() -> dict[str, Any]:
             "path": str(repo),
             "source": "beside index",
             "enabled": repo.is_dir(),
+            # Optional, so its absence isn't one of the problems.
+            "next": None if repo.is_dir() else HISTORY_OFF,
         },
         "sync": {
             "configured": enabled,
