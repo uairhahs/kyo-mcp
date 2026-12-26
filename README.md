@@ -7,12 +7,9 @@
 
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
-  <a href="https://modelcontextprotocol.io"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-5e574d?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.16" src="https://img.shields.io/badge/version-0.3.16-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.17" src="https://img.shields.io/badge/version-0.3.17-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
-  <a href="https://docs.astral.sh/uv/"><img alt="Managed with uv" src="https://img.shields.io/badge/managed%20with-uv-7a7062?style=flat-square"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
-  <a href="https://github.com/uairhahs/kyo-mcp/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/uairhahs/kyo-mcp?style=flat-square&amp;color=9a9081"></a>
 </p>
 
 <p align="center">
@@ -60,7 +57,7 @@ repetition.
   deletion, and an HTTP server won't bind off loopback without your say-so.
 
 <p align="center">
-  <img src="docs/assets/trust.svg" alt="A timeline: a concept is unverified when an agent creates it, human-reviewed once alice reviews it, still human-reviewed after its tags change, and unverified again after an agent rewrites its body, with alice's review kept as history" width="100%">
+  <img src="docs/assets/trust.svg" alt="A timeline: a concept is unverified when an agent creates it, human-reviewed once alice reviews it, still human-reviewed after its tags change, and unverified again after an agent rewrites it, with alice's review kept as history" width="100%">
 </p>
 
 ## Quick start
@@ -205,7 +202,10 @@ kyogit show <commit>
 kyogit revert <commit>   # undo one action
 ```
 
-It is local to the device until you turn on sync.
+It is local to the device until you turn on sync, and it doesn't need sync.
+If another tool, such as Syncthing, copies your notes between devices, run
+`history init` on each device where you want a history. Each records its own,
+from that day on, including the changes the other tool brings in.
 
 Moves also work with history disabled. Before changing files Kyo records
 the intended writes beside the index. After an interruption, the next
@@ -269,6 +269,16 @@ usual and go out later. `KYO_SYNC_AUTO=0` leaves it to `kyo-cli sync now`.
 
 If you already added a remote to the history yourself, `kyo-cli sync setup
 --device laptop` without a URL uses that one.
+
+If another tool already syncs a device's notes, stop anyone, an agent
+included, from setting sync up there too:
+
+```bash
+kyo-cli sync refuse --reason "Resilio syncs these notes"
+```
+
+`sync setup` and `sync join` then fail with that reason, and `doctor` shows
+it. `kyo-cli sync allow` undoes it.
 
 ### Preview changes and resolve conflicts
 
@@ -342,7 +352,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.16
+  by: kyo-mcp/0.3.17
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -379,7 +389,7 @@ x-kyo-links:
 ## How it works
 
 <p align="center">
-  <img src="docs/assets/how.svg" alt="Agents, through MCP tools, and kyo-cli write through Kyo, which writes the file and then indexes it. You read and edit the same files directly. The files are the source of truth; the SQLite index is rebuilt from them. Optional sync to Hindsight and Mnemosyne." width="100%">
+  <img src="docs/assets/how.svg" alt="Agents, through MCP tools, and kyo-cli write through Kyo, which writes the file and then indexes it. You read and edit the same files directly. The files are the source of truth; the SQLite index is rebuilt from them." width="100%">
 </p>
 
 Every tool and CLI command first refreshes the index from the files. Only
@@ -396,6 +406,13 @@ idempotent and open-world hints), so a client can tell a lookup from a
 change without going by the name. Failures come back as MCP tool errors,
 not as successful results containing error text.
 
+Clients that load every tool pay for all their descriptions in each
+session. Start the server with `--tools core` to offer only
+`search_knowledge`, `get_kyo_node`, `create_kyo_node`, `update_kyo_node`,
+`link_kyo_nodes`, `lint_catalogue` and `verify_kyo_node`, about 40% of the
+text. The prompts still work, and `kyo-cli` still does the rest. Clients that
+fetch tool descriptions on demand gain little from it.
+
 **Catalogue**
 
 Use `get_project_briefing` or `kyo-cli briefing PROJECT` for an exact
@@ -406,7 +423,7 @@ lookup when a tag has no matches.
 
 | Tool                 | What it does                                                                                                                                                   |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`                                                       |
+| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                              |
 | `get_kyo_node`       | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
 | `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
 | `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
@@ -486,13 +503,17 @@ During `kyo-cli review`, press `d` to compare the current type, title,
 description and body with the last human review. Kyo follows the note
 across moves in local history. If it cannot match the reviewed fingerprint,
 it explains why and shows the complete current note. Pressing `d` leaves
-the review pending.
+the review pending. Notes changed since their last review come first, then
+those shown in every project (tagged `global`, or of type `user`), then the
+types that steer agents, such as decisions, then the most linked-to.
 
 Run `kyo-cli doctor` to check which bundle, index and history paths are
 active and whether sync needs attention. It works offline and skips
 refresh and background sync. Read the JSON `ok` and `problems` fields
 for the result. The output includes local paths, so check them before
-sharing it. It omits note contents, remote URLs and raw sync errors.
+sharing it. It also says when a newer Kyo has used the catalogue: a server
+keeps the version it started with until you restart it. If the device keeps
+no history, `history.next` says what that turns off and how to start one. It omits note contents, remote URLs and raw sync errors.
 
 For concurrent editing, pass the revision from a Markdown or section read as
 `expected_revision` to `update_kyo_node`. The CLI equivalent is the `revision`
@@ -528,7 +549,7 @@ conflicts <id> [N (--take kept|other | --edit TEXT) --expected-revision REV]
 get_concept <id> [--section HEADING ...]
 create_concept <title> <summary> [--content TEXT | --content-file PATH]
                [--type T] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
-               [--resource-uri URI]
+               [--resource-uri URI] [--link ID[=RELATION]]
 update_concept <id> [--expected-revision REV] [--title T] [--summary D]
                [--content TEXT | --content-file PATH] [--type T]
                [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
@@ -557,6 +578,7 @@ history show <id> --at COMMIT
 history restore <id> --at COMMIT [--apply PREVIEW]
 sync setup [url] --device LABEL | join <url> --device LABEL
 sync now [--preview | --apply TOKEN] [--allow-mass-removal] [--allow-secrets] | status | stop
+sync refuse --reason TEXT | allow
 sync run [--pull-every MINUTES] [--on-problem COMMAND]
 import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
                      [--dry-run] [--update]
@@ -725,7 +747,7 @@ docs/
   OKF.md            how Kyo implements it
   THIRD_PARTY.md    sources and licenses of vendored files
   assets/           the emblem and README graphics (SVG), with the scripts
-                    that build them: make_emblem.py, build_banner.py
+                    that build them: make_emblem.py, build_graphics.py
 ```
 
 ## Credits

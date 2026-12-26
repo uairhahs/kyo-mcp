@@ -13,7 +13,7 @@ Commands:
     get_concept <concept_id>
     create_concept <label> <summary> [--content TEXT | --content-file PATH]
                    [--type TYPE] [--tag T] [--source S] [--status S] [--stale-after D] [--superseded-by ID]
-                   [--resource-uri URI]
+                   [--resource-uri URI] [--link ID[=RELATION]]
     update_concept <concept_id> [--title T] [--summary D]
                    [--content TEXT | --content-file PATH] [--type T]
                    [--tag T | --clear-tags] [--status S] [--resource-uri URI]
@@ -47,6 +47,7 @@ Commands:
     history init | log [--limit N] [--since DATE] [--tag T]
     sync setup [url] --device LABEL | join <url> --device LABEL
     sync now [--allow-mass-removal] [--allow-secrets] | status | stop
+    sync refuse --reason TEXT | allow
     sync run [--pull-every MINUTES] [--on-problem COMMAND]
     import_claude_memory [memory_dir ...] [--project NAME] [--projects-dir DIR]
                          [--dry-run] [--update]
@@ -62,15 +63,18 @@ import argparse
 import asyncio
 import inspect
 import json
+import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 from kyo_mcp import store
-from kyo_mcp.bundle_format import replace_once, select_sections
-from kyo_mcp.common import GENERATOR, freshness, new_node_id, now_iso
+from kyo_mcp.bundle_format import DEFAULT_RELATION, replace_once, select_sections
+from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
+    close_concepts,
     explain_matches,
     first_matches,
     get_concept_by_id,
@@ -193,6 +197,7 @@ def cmd_doctor(args: argparse.Namespace) -> Any:
 def cmd_stats(args: argparse.Namespace) -> Any:
     """Catalogue summary: totals, types, statuses, trust tiers, freshness, and tags."""
     return {
+        "version": VERSION,
         "bundle": str(store.bundle_dir()),
         **catalogue_stats(tag_limit=args.tag_limit),
     }
@@ -277,6 +282,14 @@ def add_content(p: argparse.ArgumentParser, *names: str) -> None:
     )
 
 
+def _parse_link(value: str) -> tuple[str, str]:
+    """--link ID or ID=RELATION. An id can't contain an equals sign."""
+    target, separator, relation = value.partition("=")
+    if not target or (separator and not relation):
+        raise CommandError(f"--link takes ID or ID=RELATION, not {value!r}")
+    return target, relation or DEFAULT_RELATION
+
+
 def cmd_create_concept(args: argparse.Namespace) -> Any:
     """Create a new concept."""
     if args.content_file is not None:
@@ -300,12 +313,33 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
     if args.superseded_by:
         concept_dict["superseded_by"] = _replacement_path("", args.superseded_by)
     body = args.content or f"# {args.label}\n\n{args.summary}\n"
-    saved = store.save_concept(concept_dict, body, create=True)
+    wanted = [_parse_link(value) for value in args.link]
+    with store.locked():
+        store.refresh()
+        try:
+            links = store.link_entries(wanted)
+        except KeyError as e:
+            raise CommandError(f"{e.args[0]}; nothing was created") from None
+        saved = store.save_concept(
+            concept_dict, body, create=True, kyo_links=links, _refresh=False
+        )
     return {
         "created": True,
         "concept_id": concept_dict["id"],
+        "links": len(links),
         "file": str(store.concept_file(saved["bundle_path"])),
+        "close": _close_concepts(concept_dict["id"]),
     }
+
+
+def _close_concepts(concept_id: str) -> list[dict[str, str]]:
+    """Existing concepts to link the new one to, or update instead. It is
+    already written, so a failure here must not look like one there."""
+    try:
+        return close_concepts(concept_id)
+    except sqlite3.Error as e:
+        print(f"kyo: looking for close concepts failed: {e}", file=sys.stderr)
+        return []
 
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:
@@ -850,17 +884,36 @@ def cmd_history(args: argparse.Namespace) -> Any:
         return history.log(repo, bundle, limit=args.limit)
 
 
+def _stop_on_signal() -> threading.Event:
+    """An event that SIGINT and SIGTERM set.
+
+    Not from the handler itself: Event.set takes a lock, and the handler
+    runs in the main thread, which may hold that lock already, waiting for
+    the event or handling another signal. systemd and uvx each send one, so
+    two at once are normal. SimpleQueue.put is safe there."""
+    import queue
+    import signal
+
+    stopped = threading.Event()
+    signals: "queue.SimpleQueue[None]" = queue.SimpleQueue()
+
+    def forward() -> None:
+        signals.get()
+        stopped.set()
+
+    threading.Thread(target=forward, name="kyo-stop", daemon=True).start()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: signals.put(None))
+    return stopped
+
+
 def _sync_run(args: argparse.Namespace) -> Any:
     import logging
-    import signal
-    import threading
 
     from kyo_mcp import sync
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    stopped = threading.Event()
-    for name in (signal.SIGINT, signal.SIGTERM):  # finish the sync under way
-        signal.signal(name, lambda *_: stopped.set())
+    stopped = _stop_on_signal()  # it finishes the sync under way
     sync.watch(
         pull_every=max(args.pull_every, 0) * 60,
         on_problem=args.on_problem,
@@ -890,6 +943,10 @@ def cmd_sync(args: argparse.Namespace) -> Any:
         if not args.url:
             raise CommandError("sync join needs the remote's URL")
         return sync.join(args.url, args.device, expected=args.apply)
+    if args.action == "refuse":
+        return sync.refuse(args.reason or "")
+    if args.action == "allow":
+        return sync.allow()
     if args.action == "run":
         return _sync_run(args)
     if args.action == "now":
@@ -1084,6 +1141,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--superseded-by", default=None, help="ID of the replacement concept"
     )
     p.add_argument("--resource-uri", default=None, help="Associated resource URI")
+    p.add_argument(
+        "--link",
+        action="append",
+        default=[],
+        metavar="ID[=RELATION]",
+        help="Link the new concept to this one (repeatable; default relation: "
+        f"{DEFAULT_RELATION})",
+    )
     p.set_defaults(func=cmd_create_concept)
 
     p = subparsers.add_parser("update_concept", help="Update fields of a concept")
@@ -1341,10 +1406,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "action",
-        choices=["setup", "join", "now", "run", "status", "stop"],
+        choices=["setup", "join", "now", "run", "status", "stop", "refuse", "allow"],
         help="setup: put this catalogue in an empty private remote; join: sync "
         "with one already there; now: sync at once; run: keep syncing after every "
-        "change, as a service; stop: disconnect this device",
+        "change, as a service; stop: disconnect this device; "
+        "refuse: make setup and join fail here, for a device whose notes another "
+        "tool syncs; allow: undo that",
     )
     p.add_argument(
         "url",
@@ -1381,6 +1448,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-secrets",
         action="store_true",
         help="Push even if a note seems to hold a key or token",
+    )
+    p.add_argument(
+        "--reason",
+        default=None,
+        help="refuse: why, shown to whoever tries to set sync up",
     )
     p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument(

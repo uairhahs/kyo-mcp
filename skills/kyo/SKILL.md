@@ -89,6 +89,9 @@ sources, stale_after, ...)`:
   URL, commit or "session on 2026-12-07". Give at least one.
 - **stale_after**: a date to re-check, for anything likely to drift
   (versions, measurements, temporary workarounds).
+- **links**: the concepts it relates to, each
+  `{"target_id": ..., "relation_type": ...}`. The answer names close existing concepts that aren't linked: link them,
+  or, if one already covers this, update that one and retire the new one.
 
 Prefer updating to creating. `mcp__kyo__update_kyo_node(node_id, ...)`
 changes only the fields you pass (including `sources` and `ontology`).
@@ -103,7 +106,8 @@ A retitled or retyped concept keeps its file path;
 `mcp__kyo__move_kyo_node(node_id)` moves it to match, and rewrites the links
 that pointed at the old path.
 
-Link related concepts with `mcp__kyo__link_kyo_nodes(source_id, target_id,
+Link a new concept with `links` as you create it, and existing ones with
+`mcp__kyo__link_kyo_nodes(source_id, target_id,
 relation_type)`. Relations in use: `references` (the default), `depends_on`,
 `derives_from`, `relates_to`, `informed_by`, `enables`, `contains`. A
 concept with no links is an orphan that only search will ever find.
@@ -112,7 +116,8 @@ concept with no links is an orphan that only search will ever find.
 
 Every concept records who generated it and when. Its trust tier is
 Unverified, Machine-Confirmed or Human-Reviewed, counting only reviews newer
-than the last content change. `mcp__kyo__verify_kyo_node` records a human
+than the last content change. Search results name the tier only when there is
+a review. `mcp__kyo__verify_kyo_node` records a human
 review: call it only when the user says they have reviewed the concept, and
 it asks them to confirm in the client. If the client can't ask, the user
 runs `kyo-cli verify_concept <node_id>` in a terminal. To work through what

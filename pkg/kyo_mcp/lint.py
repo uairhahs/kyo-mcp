@@ -12,6 +12,7 @@ cut short without saying so.
 """
 
 import datetime
+import re
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from kyo_mcp import database as db
@@ -45,6 +46,7 @@ CHECKS = {
     "deprecated_without_replacement": "deprecated with no superseded_by (§5.4)",
     "unknown_status": "a status other than draft, stable or deprecated (§5.4)",
     "duplicates": "same title and description as another current concept",
+    "similar_titles": "same title as another current concept, punctuation aside",
     "orphans": "no links in or out: reachable only by search",
     "no_description": "no description for indexes, search and previews (§4.1)",
     "no_sources": "no sources: nothing records where the content came from (§5.1)",
@@ -60,6 +62,7 @@ AGENT_FIXABLE = [
     "stale",
     "deprecated_without_replacement",
     "duplicates",
+    "similar_titles",
     "orphans",
     "no_description",
 ]
@@ -151,8 +154,11 @@ def lint_catalogue(
         if trust_tier(verified, generated, row.get("revision")) == "Unverified":
             add("unverified", row)
 
-    for row, twin in _duplicates(rows):
+    copies = _duplicates(rows)
+    for row, twin in copies:
         add("duplicates", row, f"same as {twin['id']}")
+    for row, twin in _similar_titles(rows, {row["id"] for row, _ in copies}):
+        add("similar_titles", row, f"compare with {twin['id']}")
 
     selected = checks or list(CHECKS)
     out = {
@@ -186,6 +192,24 @@ def _duplicates(
         )
         original = first.setdefault((title, description), row)
         if original is not row:
+            out.append((row, original))
+    return out
+
+
+def _similar_titles(
+    rows: List[Dict[str, Any]], copies: Set[str]
+) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """(later, first) by path for current concepts whose titles have the same
+    words, ignoring case, spacing and punctuation. Leaves out `copies`, which
+    are reported as duplicates. Two subjects can share a title, so this only
+    asks for a look."""
+    first: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+    out = []
+    for row in sorted(rows, key=lambda r: r.get("bundle_path") or r["id"]):
+        if not is_current_status(row.get("status")) or row["id"] in copies:
+            continue
+        words = tuple(re.findall(r"\w+", str(row.get("title") or "").casefold()))
+        if words and (original := first.setdefault(words, row)) is not row:
             out.append((row, original))
     return out
 

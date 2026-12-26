@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.17 (2026-12-26)
+
+### Added
+
+- `create_kyo_node` takes `links`, and `create_concept` takes `--link`, so a
+  new note is linked in the same write. If a target doesn't exist, nothing is
+  created.
+- Creating a note names up to three close existing ones that it isn't linked
+  to, so an agent can link them or update one instead.
+- `lint` reports current notes whose titles differ only in punctuation or
+  case, as `similar_titles`.
+- `kyo-mcp --tools core` offers only the seven tools agents use most, about
+  40% of the text a client loads. The default is still every tool.
+- `kyo-cli sync refuse --reason TEXT` makes `sync setup` and `sync join` fail
+  on a device whose notes another tool syncs. `sync allow` undoes it, and
+  `doctor` shows it.
+- Kyo notices when a newer version has used the same catalogue. An older
+  server says so once, in a search result, `sync run` logs it and passes it to
+  `--on-problem`, and `doctor` reports it. `stats` shows the version. Nothing
+  is looked up online.
+
+### Changed
+
+- Tools that take `node_id` also accept `id`.
+- `doctor` and the diff in `review` say how to start a history on a device
+  that has none, and what doesn't work without one.
+- Search results and project briefings show a trust tier only when there is a
+  current review. No tier means unverified.
+- The review queue puts notes shown in every project (tagged `global`, or of
+  type `user`) right after those changed since their last review.
+
+### Fixed
+
+- `kyo-cli sync run` could hang when told to stop, until the service manager
+  killed it, if two stop signals arrived together.
+
 ## 0.3.16 (2026-12-25)
 
 ### Added

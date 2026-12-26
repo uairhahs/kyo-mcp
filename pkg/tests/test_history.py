@@ -314,3 +314,37 @@ def test_restore_refuses_stale_preview_and_reused_path(repo):
     add("b", "Alpha")
     with pytest.raises(ValueError, match="taken"):
         recover("a", rev, apply=token)
+
+
+def test_history_works_where_another_tool_syncs(capsys):
+    """A device that refuses Kyo's sync is told how to start a history, and
+    it then records what the other tool brings in, enough for a review diff."""
+    from kyo_mcp import database as db
+    from kyo_mcp import sync
+    from kyo_mcp.doctor import diagnose
+    from kyo_mcp.review import review_diff
+
+    sync.refuse("another tool syncs these notes")
+    store.save_concept(
+        {"id": "kyo-gasket", "type": "note", "title": "Gasket", "description": "d"},
+        "Size 14.\n",
+        create=True,
+    )
+    store.verify_concept("kyo-gasket", {"by": "alice", "at": "2026-01-01T00:00:00Z"})
+    before = diagnose()
+    assert before["ok"] and "history init" in before["history"]["next"]
+    with pytest.raises(ValueError, match="history init"):
+        review_diff(db.get_concept_by_id("kyo-gasket"))
+
+    result = history.init(store.history_repository(), store.bundle_dir())
+    assert result["created"] and not sync.offer()
+    assert diagnose()["history"]["next"] is None
+
+    row = db.get_concept_by_id("kyo-gasket")
+    file = store.concept_file(row["bundle_path"])
+    file.write_text(file.read_text().replace("Size 14", "Size 30"))
+    store.refresh()
+    diff = review_diff(db.get_concept_by_id("kyo-gasket"))
+    assert "-Size 14." in diff and "+Size 30." in diff
+    log = history.log(store.history_repository(), store.bundle_dir())
+    assert "kyo-gasket" in str(log[0])

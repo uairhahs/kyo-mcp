@@ -785,6 +785,25 @@ def test_the_run_command_ends_cleanly_on_sigterm(pair):
     assert process.returncode == 0 and json.loads(out) == {"stopped": True}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM to catch")
+def test_a_stop_signal_never_waits_for_a_lock_its_own_thread_holds():
+    """Two signals at once used to hang `sync run` now and then. Holding the
+    event's lock while they arrive makes that certain, not a matter of luck."""
+    code = """
+import os, signal
+from kyo_mcp.cli import _stop_on_signal
+stopped = _stop_on_signal()
+with stopped._cond:
+    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signal.SIGTERM)
+print(stopped.wait(10))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+    )
+    assert done.stdout == "True\n", done.stderr
+
+
 def test_restore_deleted_note_on_another_device(pair):
     from kyo_mcp.recovery import recover
 
@@ -1017,3 +1036,37 @@ def test_catching_up_counts_both_devices_changes_once(pair):
         assert len(found["kyo-1"]["commits"]) == 1
         # Each side's edit, and the merge that holds both.
         assert len(found["kyo-0"]["commits"]) == 3
+
+
+class TestRefused:
+    def test_setup_and_join_give_the_reason(self, new, remote):
+        a = new("a")
+        a.add("kyo-a")
+        sync.refuse("Resilio syncs\nthese", a.db)
+        for attempt in (
+            lambda: sync.setup(remote, "a", a.db),
+            lambda: sync.setup(None, "a", a.db),
+            lambda: sync.join(remote, "a", a.db),
+        ):
+            with pytest.raises(sync.SyncError, match="Resilio syncs these"):
+                attempt()
+        assert not sync.configured(a.db) and sync.offer(a.db) == ""
+        assert sync.status(a.db)["refused"] == "Resilio syncs these"
+        assert sync.allow(a.db)["was_refused"]
+        assert sync.setup(remote, "a", a.db)["pushed"]
+
+    def test_it_needs_a_reason_and_a_device_that_does_not_sync(self, pair, new):
+        with pytest.raises(sync.SyncError, match="reason"):
+            sync.refuse(" ", new("c").db)
+        with pytest.raises(sync.SyncError, match="sync stop"):
+            sync.refuse("why", pair[0].db)
+
+
+def test_an_outdated_service_is_told_to_the_user(pair, monkeypatch):
+    a, _ = pair
+    told = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: told.append(command))
+    store.version_record(a.db).write_text("999.0.0\n")
+    sync._tell(a.db, "tell")
+    sync._tell(a.db, "tell")
+    assert len(told) == 1 and "999.0.0" in told[0][2]

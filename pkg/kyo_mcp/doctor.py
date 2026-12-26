@@ -6,7 +6,13 @@ from typing import Any
 
 from kyo_mcp import database as db
 from kyo_mcp import store, sync
-from kyo_mcp.common import parse_instant
+from kyo_mcp.common import VERSION, parse_instant
+
+HISTORY_OFF = (
+    "This device keeps no history, so history log, show and restore and the "
+    "diff in review don't work here. kyo-cli history init starts one. It needs "
+    "git, but not sync, and records changes from then on."
+)
 
 
 def diagnose() -> dict[str, Any]:
@@ -67,9 +73,17 @@ def diagnose() -> dict[str, Any]:
         fault(
             "sync_failed", "Check network availability and retry with kyo-cli sync now."
         )
+    if store.outdated():
+        fault(
+            "outdated_kyo",
+            "A newer Kyo has used this catalogue. Upgrade this one, and restart "
+            "servers that are still running an older version.",
+        )
+    refused = sync.refusal()
     last = parse_instant(state.get("synced"))
     return {
         "ok": not problems,
+        "version": {"running": VERSION, "newest_used": store.newest_version()},
         "problems": problems,
         "index": {"path": str(index), "source": source, "exists": index.is_file()},
         "bundle": {
@@ -83,9 +97,13 @@ def diagnose() -> dict[str, Any]:
             "path": str(repo),
             "source": "beside index",
             "enabled": repo.is_dir(),
+            # Optional, so its absence isn't one of the problems.
+            "next": None if repo.is_dir() else HISTORY_OFF,
         },
         "sync": {
             "configured": enabled,
+            "refused": refused is not None,
+            "refused_reason": refused,
             "source": "local history",
             "automatic": enabled and sync.automatic(),
             "automatic_source": (

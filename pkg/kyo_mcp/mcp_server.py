@@ -20,6 +20,7 @@ import functools
 import ipaddress
 import itertools
 import logging
+import sqlite3
 from contextvars import ContextVar
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -28,6 +29,7 @@ from kyo_mcp import store, sync
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import (
+    DEFAULT_RELATION,
     KYO_CONFLICTS_KEY,
     allows_root_fallback,
     declared_version,
@@ -40,6 +42,7 @@ from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
+    close_concepts,
     explain_matches,
     first_matches,
     get_concept_by_id,
@@ -232,6 +235,15 @@ def _parse_ontology(ontology: Dict[str, Any]) -> Optional[OntologyAnnotation]:
         raise ToolError(f"Invalid ontology annotation: {e}") from e
 
 
+class NewLink(BaseModel):
+    """A link from the node being created."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    relation_type: str = DEFAULT_RELATION
+
+
 @mcp.tool(title="Create a node", annotations=_annotations("Create a node"))
 async def create_kyo_node(
     title: str,
@@ -245,6 +257,7 @@ async def create_kyo_node(
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
     ontology: Optional[Dict[str, Any]] = None,
+    links: Optional[List[NewLink]] = None,
 ) -> str:
     """Create a new knowledge node in the Kyo Knowledge Catalogue, stored as
     an OKF v0.3 concept file.
@@ -257,14 +270,26 @@ async def create_kyo_node(
     title and description when omitted. `superseded_by` is the id of the
     node that replaces this one, with status "deprecated". `ontology` sets
     `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
-    `in_scheme`).
+    `in_scheme`). `links` connects the node to those it relates to, as
+    link_kyo_nodes does; if a target doesn't exist, nothing is created.
+    The answer names close existing nodes, if there are any.
     """
     parsed_sources = _parse_sources(sources) if sources else []
+    try:
+        wanted = [NewLink.model_validate(link) for link in links or []]
+    except ValidationError as e:
+        raise ToolError(f"Invalid link: {e}") from e
     parsed_ontology = _parse_ontology(ontology) if ontology is not None else None
 
     def _create() -> tuple[OKFConcept, Dict[str, Any]]:
         with store.locked():
             store.refresh()
+            try:
+                entries = store.link_entries(
+                    [(link.target_id, link.relation_type) for link in wanted]
+                )
+            except KeyError as e:
+                raise ToolError(f"{e.args[0]}. Nothing was created.") from e
             replacement = (
                 _replacement_path("", superseded_by) if superseded_by else None
             )
@@ -289,15 +314,34 @@ async def create_kyo_node(
                 okf_schema.model_dump(mode="python"),
                 markdown_body,
                 create=True,
+                kyo_links=entries,
                 _refresh=False,
             )
             return okf_schema, saved
 
     okf_schema, saved = await _blocking(_create)
     file = store.concept_file(saved["bundle_path"])
+    linked = f" | Links: {len(saved['file_links'] or [])}" if wanted else ""
     return (
         f"Node created successfully: {okf_schema.id} ({okf_schema.title}) | "
-        f"Trust Tier: Unverified | File: {file}"
+        f"Trust Tier: Unverified{linked} | File: {file}{_close_note(saved['id'])}"
+    )
+
+
+def _close_note(node_id: str) -> str:
+    """Nodes to link the new one to, or to update instead of keeping both.
+    The node is already written, so a failure here is only logged."""
+    try:
+        close = close_concepts(node_id)
+    except sqlite3.Error:
+        logging.getLogger("kyo").exception("Looking for close nodes failed")
+        return ""
+    if not close:
+        return ""
+    return (
+        "\nClose existing nodes, not linked to it. Link those it relates to. If "
+        "one already covers this, update that one and retire this one:\n"
+        + "\n".join(f"- {c['id']} ({one_line(c['title'])})" for c in close)
     )
 
 
@@ -719,6 +763,21 @@ async def get_neighborhood(
     return "\n".join(lines)
 
 
+_told_outdated = False
+
+
+def _outdated_note() -> str:
+    """Tell the agent, once in this server's life, that a newer Kyo is in
+    use. Only in search results: agents nearly always start there, and other
+    tools return a file or JSON as it is."""
+    global _told_outdated
+    message = "" if _told_outdated else store.outdated()
+    if not message:
+        return ""
+    _told_outdated = True
+    return f"Note for the user: {message}\n\n"
+
+
 def _why(row: Dict[str, Any]) -> str:
     """One line on why a search returned `row` (database.explain_matches)."""
     explained = row["explain"]
@@ -774,7 +833,8 @@ async def search_knowledge(
       deprecated nodes with their `superseded_by` successors and omitting
       deprecated nodes without a replacement or unknown statuses.
 
-    Results show each node's description and, when the query matched in the
+    A result shows its trust tier only if it has a current review. Results
+    show each node's description and, when the query matched in the
     body, a short highlighted match snippet. The answer starts with the total
     number of matches, before `limit`; partial matches are counted apart.
     A large node also shows its size and the sections that matched, which
@@ -829,22 +889,25 @@ async def search_knowledge(
     if partial:
         note = f", and {partial} matching only some of the words{note}"
 
-    output = (
+    output = _outdated_note() + (
         f'Found {len(matches) - partial} result(s) for: "{search_term}"{note}; '
         f"showing {len(results)}\n---\n"
     )
     for r in results:
+        # Most nodes are unverified, so only a review is worth a badge.
+        tier = _tier(r)
+        badge = f"[{tier}] " if tier != "Unverified" else ""
         state = freshness(r.get("stale_after"))
         stale = {
             "fresh": "",
-            "stale": " [Stale]",
-            "malformed": " [Stale: bad stale_after]",
+            "stale": "[Stale] ",
+            "malformed": "[Stale: bad stale_after] ",
         }[state]
         row_status = r.get("status", "stable")
         if row_status == "deprecated" and r.get("superseded_by"):
             row_status += f", superseded by {r['superseded_by']}"
         output += (
-            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {row_status})"
+            f"{badge}{stale}**{r['title']}** ({r['type']}, {row_status})"
             f"{' [partial match]' if r['partial_match'] else ''}\n"
             f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
         )
@@ -874,6 +937,7 @@ async def catalogue_stats(tag_limit: int = 50) -> str:
     discovering the catalogue's taxonomy before searching or creating nodes."""
     stats = get_catalogue_stats(tag_limit=tag_limit)
     lines = [
+        f"Kyo: {VERSION}",
         f"Catalogue: {store.bundle_dir()}",
         f"Concepts: {stats['concepts']} | Links: {stats['links']}",
     ]
@@ -1460,8 +1524,8 @@ async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) ->
     `checks` picks some of: unreadable, conflicts, broken_links,
     superseded_by_unresolved, malformed_stale_after, stale,
     review_outdated, deprecated_without_replacement, unknown_status,
-    duplicates, orphans, no_description, no_sources, unverified,
-    not_concepts. Each check reports its total and up to `limit` nodes."""
+    duplicates, similar_titles, orphans, no_description, no_sources,
+    unverified, not_concepts. Each check reports its total and up to `limit` nodes."""
     try:
         report = await _blocking(lint_catalogue_report, limit=limit, checks=checks)
     except ValueError as e:
@@ -1540,7 +1604,9 @@ async def curate_catalogue() -> str:
         "stay as it is. For conflicts, x-kyo-conflicts in the node holds both "
         "versions: find out which is right, and update the node with "
         "conflicts_settled=True. For duplicates, keep the fuller one, carry over what "
-        "only the other says, and retire the other in its favour. Link an "
+        "only the other says, and retire the other in its favour. Do the same for "
+        "similar_titles if both are about the same thing; if not, retitle one so "
+        "they can be told apart. Link an "
         "orphan to the concepts it relates to "
         "(search_knowledge, then link_kyo_nodes). Ask me before deleting "
         "anything. Reviews are mine to give: the review_queue prompt takes me "
@@ -1574,8 +1640,8 @@ async def review_queue(count: int = 5) -> str:
     return (
         f"Take me through reviewing concepts in my Kyo catalogue. {len(queue)} "
         f"current concept(s) wait for a review; these {len(shown)} come first "
-        "(changed ones, then the kinds that steer agents, then the most "
-        "linked-to):\n\n" + "\n".join(lines) + "\n\n"
+        "(changed ones, then those shown in every project, then the kinds that "
+        "steer agents, then the most linked-to):\n\n" + "\n".join(lines) + "\n\n"
         "One at a time: read it with get_kyo_node, check its claims against "
         "the live system or the source it cites, and show me a short summary: "
         "what it says, what you checked, and anything wrong or out of date. "
@@ -1607,7 +1673,7 @@ async def project_briefing(project: str) -> str:
         f"Brief me on the project `{project}` from my Kyo catalogue. These are "
         f"the current nodes {how}:\n\n{found}\n"
         "Read the ones that matter with get_kyo_node, and follow their links "
-        "(get_neighborhood) to related decisions. Then give me a short "
+        "to related decisions. Then give me a short "
         "briefing: what the project is, the decisions made and why, the "
         "conventions to follow, known problems and lessons, and anything that "
         "looks stale or contradictory. Cite node ids."
@@ -1671,13 +1737,33 @@ HINDSIGHT_TOOLS = (
 )
 MNEMOSYNE_TOOLS = ("sync_to_mnemosyne",)
 
+# What `--tools core` offers. Clients that load every tool pay for all the
+# schemas in each session, and nearly all calls go to the first five. The
+# server's instructions and prompts name the other two.
+CORE_TOOLS = (
+    "search_knowledge",
+    "get_kyo_node",
+    "create_kyo_node",
+    "update_kyo_node",
+    "link_kyo_nodes",
+    "lint_catalogue",
+    "verify_kyo_node",
+)
+CORE_NOTE = (
+    "\n\nThis server offers only Kyo's core tools. If a tool that a "
+    "description mentions is missing, the user can run it with kyo-cli."
+)
+
 
 def forbid_unknown_arguments() -> None:
     """Make every tool reject arguments it doesn't declare. The SDK's
     argument models ignore extra keys, so a misnamed argument (`query` for
     `search_term`, say) vanished and the tool ran on its default, giving a
     plausible but wrong answer. Now the call fails and names the valid
-    arguments, and each tool's schema says `additionalProperties: false`."""
+    arguments, and each tool's schema says `additionalProperties: false`.
+
+    `id` is taken for `node_id`, the one wrong name agents do use. The schema
+    doesn't mention it."""
     for tool in mcp._tool_manager.list_tools():
         base = tool.fn_metadata.arg_model
         if base.model_config.get("extra") == "forbid":
@@ -1691,6 +1777,14 @@ def forbid_unknown_arguments() -> None:
             _tool: str = tool.name,
         ) -> Any:
             if isinstance(data, dict):
+                if "id" in data and "node_id" in _valid and "id" not in _valid:
+                    data = dict(data)
+                    given = data.pop("id")
+                    if data.setdefault("node_id", given) != given:
+                        raise ValueError(
+                            f"{_tool} was given two different nodes, as id and "
+                            "node_id; pass only node_id"
+                        )
                 unknown = sorted(set(data) - _valid)
                 if unknown:
                     raise ValueError(
@@ -1736,6 +1830,20 @@ def drop_unconfigured_tools() -> List[str]:
     return removed
 
 
+def keep_core_tools() -> List[str]:
+    """Remove every tool that isn't in CORE_TOOLS, and say so in the server's
+    instructions; returns the names removed."""
+    removed = [
+        tool.name
+        for tool in mcp._tool_manager.list_tools()
+        if tool.name not in CORE_TOOLS
+    ]
+    for name in removed:
+        mcp.remove_tool(name)
+    mcp._lowlevel_server.instructions = INSTRUCTIONS + CORE_NOTE
+    return removed
+
+
 def main(argv: Optional[List[str]] = None):
     """Entry point for the Kyo MCP service."""
     import argparse
@@ -1765,6 +1873,13 @@ def main(argv: Optional[List[str]] = None):
         "authentication: anyone who can reach the port can use every tool, "
         "including reading and writing bundle directories on this machine.",
     )
+    parser.add_argument(
+        "--tools",
+        choices=["all", "core"],
+        default="all",
+        help="core offers only the tools agents use most: "
+        f"{', '.join(CORE_TOOLS)} (default: all)",
+    )
     args = parser.parse_args(argv)
     http = args.transport != "stdio"
     if http and not _is_loopback(args.host) and not args.allow_remote:
@@ -1785,6 +1900,8 @@ def main(argv: Optional[List[str]] = None):
     dropped = drop_unconfigured_tools()
     if dropped:
         log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
+    if args.tools == "core":
+        log.info(f"Core tools only; {len(keep_core_tools())} others not offered")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     worker = sync.Worker() if sync.automatic() else None
     if worker:

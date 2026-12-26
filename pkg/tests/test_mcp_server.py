@@ -706,3 +706,145 @@ def test_server_instructions_name_real_tools():
     text = mcp_server.mcp.instructions or ""
     for tool in ("search_knowledge", "update_kyo_node", "lint_catalogue"):
         assert tool in text and callable(getattr(mcp_server, tool))
+
+
+class TestLinksOnCreate:
+    async def test_links_are_written_in_one_save(self):
+        from kyo_mcp import store
+
+        first, second = await make_node("First"), await make_node("Second")
+        with patch.object(store, "write_file", wraps=store.write_file) as write:
+            node = await make_node(
+                "Third",
+                links=[
+                    {"target_id": first, "relation_type": "depends_on"},
+                    {"target_id": second},
+                ],
+            )
+        assert write.call_count == 1
+        links = await get_node_links(node, "out")
+        assert first in links and "depends_on" in links
+        assert second in links and "references" in links
+
+    async def test_an_unknown_target_creates_nothing(self):
+        from kyo_mcp.database import query_catalog
+
+        real = await make_node("Real")
+        with pytest.raises(ToolError, match="kyo-missing.*Nothing was created"):
+            await make_node(
+                "Never", links=[{"target_id": real}, {"target_id": "kyo-missing"}]
+            )
+        assert [r["id"] for r in query_catalog()] == [real]
+
+    async def test_through_the_protocol(self):
+        from kyo_mcp.mcp_server import mcp
+
+        real = await make_node("Real")
+        arguments = {"title": "New", "description": "D"}
+        result = await mcp.call_tool(
+            "create_kyo_node", {**arguments, "links": [{"target_id": real}]}
+        )
+        assert "Links: 1" in str(result)
+        with pytest.raises(ToolError):
+            await mcp.call_tool(
+                "create_kyo_node", {**arguments, "links": [{"target": real}]}
+            )
+
+
+class TestIdForNodeId:
+    async def test_id_is_accepted(self):
+        from kyo_mcp.mcp_server import mcp
+
+        node = await make_node("Aliased")
+        assert "Aliased" in str(await mcp.call_tool("get_kyo_node", {"id": node}))
+        await mcp.call_tool("update_kyo_node", {"id": node, "title": "Renamed"})
+        assert (get_concept_by_id(node) or {})["title"] == "Renamed"
+        both = {"id": node, "node_id": node}
+        assert "Renamed" in str(await mcp.call_tool("get_kyo_node", both))
+
+    async def test_two_different_nodes_are_refused(self):
+        from kyo_mcp.mcp_server import mcp
+
+        with pytest.raises(ToolError, match="two different nodes"):
+            await mcp.call_tool("get_kyo_node", {"id": "kyo-a", "node_id": "kyo-b"})
+
+    async def test_only_where_there_is_a_node_id(self):
+        from kyo_mcp.mcp_server import mcp
+
+        with pytest.raises(ToolError, match=r"no argument\(s\) id"):
+            await mcp.call_tool("search_knowledge", {"id": "kyo-a"})
+
+
+async def test_an_outdated_server_says_so_once(monkeypatch):
+    from kyo_mcp import mcp_server, store
+
+    monkeypatch.setattr(mcp_server, "_told_outdated", False)
+    await make_node("Findable")
+    assert "Note for the user" not in await search_knowledge("Findable")
+    store.version_record().write_text("999.0.0\n")
+    told = await search_knowledge("Findable")
+    assert "999.0.0" in told and "Restart" in told and "Findable" in told
+    assert "999.0.0" not in await search_knowledge("Findable")
+
+
+class TestCloseNodesOnCreate:
+    TITLE = "Restarting the sync service hangs"
+
+    async def fill(self):
+        """Enough unrelated notes for words to tell notes apart."""
+        for n in range(12):
+            await make_node(f"Filler{n} topic{n}", description=f"About thing{n}")
+
+    async def create(self, **kwargs):
+        return await create_kyo_node(
+            title="The sync service hangs on restart",
+            description="Stopping it takes a while",
+            **kwargs,
+        )
+
+    async def test_a_close_node_is_named(self):
+        await self.fill()
+        close = await make_node(self.TITLE)
+        result = await self.create()
+        assert f"- {close} ({self.TITLE})" in result and result.count("\n- ") == 1
+        assert node_id_of(result) != close
+
+    async def test_not_when_linked_retired_or_unrelated(self):
+        await self.fill()
+        close = await make_node(self.TITLE)
+        assert "Close existing" not in await self.create(links=[{"target_id": close}])
+        assert "Close existing" not in await create_kyo_node(
+            title="Bread needs salt", description="And an oven"
+        )
+
+    async def test_a_retired_node_is_not_named(self):
+        await self.fill()
+        await make_node(self.TITLE, status="deprecated")
+        assert "Close existing" not in await self.create()
+
+    async def test_a_failure_does_not_undo_the_create(self):
+        import sqlite3
+
+        with patch(
+            "kyo_mcp.mcp_server.close_concepts", side_effect=sqlite3.OperationalError
+        ):
+            result = await self.create()
+        assert "created successfully" in result
+        assert get_concept_by_id(node_id_of(result))
+
+    async def test_odd_text_is_safe(self):
+        await self.fill()
+        for title in ('"quoted" AND (NOT', "***", "経 の 糸"):
+            assert "created" in await create_kyo_node(title=title, description="x")
+
+
+async def test_search_shows_a_tier_only_for_a_reviewed_node():
+    from kyo_mcp import store
+
+    node = await make_node("Gasket sizes")
+    result = await search_knowledge(search_term="gasket")
+    assert "\n**Gasket sizes**" in result and "Unverified" not in result
+    store.verify_concept(node, {"by": "alice", "at": "2999-01-01T00:00:00Z"})
+    store.update_concept(node, {"stale_after": "2000-01-01"})
+    result = await search_knowledge(search_term="gasket")
+    assert "\n[Human-Reviewed] [Stale] **Gasket sizes**" in result

@@ -26,6 +26,8 @@ def test_queue_order_and_what_it_leaves_out():
     save("kyo-plain", "Plain")
     save("kyo-linked", "Linked")
     save("kyo-rule", "A rule", concept_type="feedback")
+    save("kyo-everywhere", "Everywhere", tags=["global"])
+    save("kyo-user", "About the user", concept_type="user")
     save("kyo-old", "Old", status="deprecated")
     save("kyo-ok", "Reviewed")
     save("kyo-changed", "Changed")
@@ -39,10 +41,18 @@ def test_queue_order_and_what_it_leaves_out():
     )
 
     queue = review_queue()
-    assert ids(queue) == ["kyo-changed", "kyo-rule", "kyo-linked", "kyo-plain"]
+    assert ids(queue) == [
+        "kyo-changed",
+        "kyo-user",
+        "kyo-everywhere",
+        "kyo-rule",
+        "kyo-linked",
+        "kyo-plain",
+    ]
     assert queue[0]["reason"] == "changed"
     assert queue[1]["reason"] == "unreviewed"
-    assert queue[2]["inbound"] == 1
+    assert queue[4]["inbound"] == 1
+    assert [e["global"] for e in queue[:4]] == [False, True, True, False]
 
 
 async def cli(capsys, *argv):

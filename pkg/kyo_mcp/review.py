@@ -19,6 +19,11 @@ from kyo_mcp.okf_schema import is_current_status, trust_tier
 STEERING_TYPES = ("feedback", "convention", "decision", "user")
 
 
+def is_global(row: Dict[str, Any]) -> bool:
+    """Whether a concept is shown to agents in every project."""
+    return row.get("type") == "user" or "global" in (row.get("tags") or [])
+
+
 def _had_human_review(verified: Any) -> bool:
     entries = verified if isinstance(verified, list) else [verified]
     return any(
@@ -31,11 +36,12 @@ def review_queue(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     """Every current concept without a current human review, best first.
 
     Each entry has the concept's id, title, type, description, bundle_path,
-    `inbound` (how many links point at it) and `reason`: "changed" when a
+    `inbound` (how many links point at it), `global` (see is_global) and
+    `reason`: "changed" when a
     person reviewed it before its content last changed, "unreviewed" when
     no person ever has. Order: changed ones first (they were trusted, and
-    the new text hasn't been read), then the types that steer agents, then
-    the most linked-to, then by id."""
+    the new text hasn't been read), then global ones, then the types that
+    steer agents, then the most linked-to, then by id."""
     inbound = Counter(link["target_id"] for link in get_all_links(db_path=db_path))
     queue = []
     for row in query_catalog(db_path=db_path, include_body=False):
@@ -54,6 +60,7 @@ def review_queue(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
                 "description": row.get("description") or "",
                 "bundle_path": row.get("bundle_path"),
                 "inbound": inbound[row["id"]],
+                "global": is_global(row),
                 "reason": (
                     "changed"
                     if _had_human_review(row.get("verified"))
@@ -64,6 +71,7 @@ def review_queue(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     queue.sort(
         key=lambda e: (
             e["reason"] != "changed",
+            not e["global"],
             e["type"] not in STEERING_TYPES,
             -e["inbound"],
             e["id"],
@@ -97,7 +105,10 @@ def review_diff(row: Dict[str, Any]) -> str:
         raise ValueError("The last review has no content fingerprint.")
     repo = sync._Repo(None, interactive=False)
     if not repo.path.is_dir():
-        raise ValueError("Local history is disabled.")
+        raise ValueError(
+            "This device keeps no history, so there is no diff. kyo-cli history "
+            "init starts one, for changes made from then on."
+        )
 
     def lines(note: OKFConcept, body: str) -> list[str]:
         header = [
