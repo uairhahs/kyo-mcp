@@ -6,7 +6,7 @@ from typing import Any
 
 from kyo_mcp import database as db
 from kyo_mcp import store, sync
-from kyo_mcp.common import parse_instant
+from kyo_mcp.common import VERSION, parse_instant
 
 
 def diagnose() -> dict[str, Any]:
@@ -67,9 +67,17 @@ def diagnose() -> dict[str, Any]:
         fault(
             "sync_failed", "Check network availability and retry with kyo-cli sync now."
         )
+    if store.outdated():
+        fault(
+            "outdated_kyo",
+            "A newer Kyo has used this catalogue. Upgrade this one, and restart "
+            "servers that are still running an older version.",
+        )
+    refused = sync.refusal()
     last = parse_instant(state.get("synced"))
     return {
         "ok": not problems,
+        "version": {"running": VERSION, "newest_used": store.newest_version()},
         "problems": problems,
         "index": {"path": str(index), "source": source, "exists": index.is_file()},
         "bundle": {
@@ -86,6 +94,8 @@ def diagnose() -> dict[str, Any]:
         },
         "sync": {
             "configured": enabled,
+            "refused": refused is not None,
+            "refused_reason": refused,
             "source": "local history",
             "automatic": enabled and sync.automatic(),
             "automatic_source": (

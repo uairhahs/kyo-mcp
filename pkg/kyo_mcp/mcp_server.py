@@ -28,6 +28,7 @@ from kyo_mcp import store, sync
 from kyo_mcp.bridge import BridgeLayer, hindsight_configured, mnemosyne_available
 from kyo_mcp.bundle import BundleError, export_bundle, import_bundle, validate_bundle
 from kyo_mcp.bundle_format import (
+    DEFAULT_RELATION,
     KYO_CONFLICTS_KEY,
     allows_root_fallback,
     declared_version,
@@ -232,6 +233,15 @@ def _parse_ontology(ontology: Dict[str, Any]) -> Optional[OntologyAnnotation]:
         raise ToolError(f"Invalid ontology annotation: {e}") from e
 
 
+class NewLink(BaseModel):
+    """A link from the node being created."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    relation_type: str = DEFAULT_RELATION
+
+
 @mcp.tool(title="Create a node", annotations=_annotations("Create a node"))
 async def create_kyo_node(
     title: str,
@@ -245,6 +255,7 @@ async def create_kyo_node(
     body: Optional[str] = None,
     superseded_by: Optional[str] = None,
     ontology: Optional[Dict[str, Any]] = None,
+    links: Optional[List[NewLink]] = None,
 ) -> str:
     """Create a new knowledge node in the Kyo Knowledge Catalogue, stored as
     an OKF v0.3 concept file.
@@ -257,14 +268,25 @@ async def create_kyo_node(
     title and description when omitted. `superseded_by` is the id of the
     node that replaces this one, with status "deprecated". `ontology` sets
     `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
-    `in_scheme`).
+    `in_scheme`). `links` connects the node to those it relates to, as
+    link_kyo_nodes does; if a target doesn't exist, nothing is created.
     """
     parsed_sources = _parse_sources(sources) if sources else []
+    try:
+        wanted = [NewLink.model_validate(link) for link in links or []]
+    except ValidationError as e:
+        raise ToolError(f"Invalid link: {e}") from e
     parsed_ontology = _parse_ontology(ontology) if ontology is not None else None
 
     def _create() -> tuple[OKFConcept, Dict[str, Any]]:
         with store.locked():
             store.refresh()
+            try:
+                entries = store.link_entries(
+                    [(link.target_id, link.relation_type) for link in wanted]
+                )
+            except KeyError as e:
+                raise ToolError(f"{e.args[0]}. Nothing was created.") from e
             replacement = (
                 _replacement_path("", superseded_by) if superseded_by else None
             )
@@ -289,15 +311,17 @@ async def create_kyo_node(
                 okf_schema.model_dump(mode="python"),
                 markdown_body,
                 create=True,
+                kyo_links=entries,
                 _refresh=False,
             )
             return okf_schema, saved
 
     okf_schema, saved = await _blocking(_create)
     file = store.concept_file(saved["bundle_path"])
+    linked = f" | Links: {len(saved['file_links'] or [])}" if wanted else ""
     return (
         f"Node created successfully: {okf_schema.id} ({okf_schema.title}) | "
-        f"Trust Tier: Unverified | File: {file}"
+        f"Trust Tier: Unverified{linked} | File: {file}"
     )
 
 
@@ -719,6 +743,21 @@ async def get_neighborhood(
     return "\n".join(lines)
 
 
+_told_outdated = False
+
+
+def _outdated_note() -> str:
+    """Tell the agent, once in this server's life, that a newer Kyo is in
+    use. Only in search results: agents nearly always start there, and other
+    tools return a file or JSON as it is."""
+    global _told_outdated
+    message = "" if _told_outdated else store.outdated()
+    if not message:
+        return ""
+    _told_outdated = True
+    return f"Note for the user: {message}\n\n"
+
+
 def _why(row: Dict[str, Any]) -> str:
     """One line on why a search returned `row` (database.explain_matches)."""
     explained = row["explain"]
@@ -829,7 +868,7 @@ async def search_knowledge(
     if partial:
         note = f", and {partial} matching only some of the words{note}"
 
-    output = (
+    output = _outdated_note() + (
         f'Found {len(matches) - partial} result(s) for: "{search_term}"{note}; '
         f"showing {len(results)}\n---\n"
     )
@@ -874,6 +913,7 @@ async def catalogue_stats(tag_limit: int = 50) -> str:
     discovering the catalogue's taxonomy before searching or creating nodes."""
     stats = get_catalogue_stats(tag_limit=tag_limit)
     lines = [
+        f"Kyo: {VERSION}",
         f"Catalogue: {store.bundle_dir()}",
         f"Concepts: {stats['concepts']} | Links: {stats['links']}",
     ]
@@ -1677,7 +1717,10 @@ def forbid_unknown_arguments() -> None:
     argument models ignore extra keys, so a misnamed argument (`query` for
     `search_term`, say) vanished and the tool ran on its default, giving a
     plausible but wrong answer. Now the call fails and names the valid
-    arguments, and each tool's schema says `additionalProperties: false`."""
+    arguments, and each tool's schema says `additionalProperties: false`.
+
+    `id` is taken for `node_id`, the one wrong name agents do use. The schema
+    doesn't mention it."""
     for tool in mcp._tool_manager.list_tools():
         base = tool.fn_metadata.arg_model
         if base.model_config.get("extra") == "forbid":
@@ -1691,6 +1734,14 @@ def forbid_unknown_arguments() -> None:
             _tool: str = tool.name,
         ) -> Any:
             if isinstance(data, dict):
+                if "id" in data and "node_id" in _valid and "id" not in _valid:
+                    data = dict(data)
+                    given = data.pop("id")
+                    if data.setdefault("node_id", given) != given:
+                        raise ValueError(
+                            f"{_tool} was given two different nodes, as id and "
+                            "node_id; pass only node_id"
+                        )
                 unknown = sorted(set(data) - _valid)
                 if unknown:
                     raise ValueError(

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- `create_kyo_node` takes `links`, and `create_concept` takes `--link`, so a
+  new note is linked in the same write. If a target doesn't exist, nothing is
+  created.
+- `kyo-cli sync refuse --reason TEXT` makes `sync setup` and `sync join` fail
+  on a device whose notes another tool syncs. `sync allow` undoes it, and
+  `doctor` shows it.
+- Kyo notices when a newer version has used the same catalogue. An older
+  server says so once, in a search result, `sync run` logs it and passes it to
+  `--on-problem`, and `doctor` reports it. `stats` shows the version. Nothing
+  is looked up online.
+
+### Changed
+
+- Tools that take `node_id` also accept `id`.
+
 ### Fixed
 
 - `kyo-cli sync run` could hang when told to stop, until the service manager

@@ -548,3 +548,27 @@ def test_upgrade_adds_revisions_without_touching_recency():
     rows = db.query_catalog()
     assert [r["id"] for r in rows] == ["old-2", "old-1", "old-0"]
     assert {r["id"]: r["revision"] for r in rows} == before
+
+
+def test_the_newest_version_is_recorded_and_never_lowered(monkeypatch):
+    from kyo_mcp import store
+
+    monkeypatch.setattr(store, "VERSION", "0.3.9")
+    store.refresh()
+    assert store.newest_version() == "0.3.9" and store.outdated() == ""
+    monkeypatch.setattr(store, "VERSION", "0.3.16")  # newer, though it sorts lower
+    store.refresh()
+    assert store.newest_version() == "0.3.16"
+    monkeypatch.setattr(store, "VERSION", "0.3.9")
+    store.refresh()
+    assert store.newest_version() == "0.3.16"
+    assert "0.3.9" in store.outdated() and "0.3.16" in store.outdated()
+
+
+def test_an_unreadable_version_record_is_replaced():
+    from kyo_mcp import store
+
+    store.version_record().write_text("nonsense")
+    assert store.newest_version() is None and store.outdated() == ""
+    store.refresh()
+    assert store.newest_version() == store.VERSION
