@@ -32,3 +32,9 @@ The 経 in Kyo's emblem (`docs/assets/kyo.svg`, and inlined in
 [Yuji Boku](https://github.com/google/fonts/tree/main/ofl/yujiboku),
 copyright 2021 The Yuji Project Authors, licensed under the SIL Open Font
 License 1.1. `docs/assets/make_emblem.py` generates the emblem from the font.
+
+The text in the README graphics (`docs/assets/banner.svg`, `trust.svg` and
+`how.svg`) is drawn as outlines of
+[TeX Gyre Pagella](https://www.gust.org.pl/projects/e-foundry/tex-gyre/pagella),
+by the GUST e-foundry, licensed under the GUST Font License.
+`docs/assets/build_graphics.py` generates the graphics from the font.

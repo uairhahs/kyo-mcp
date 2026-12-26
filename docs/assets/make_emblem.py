@@ -8,7 +8,7 @@ https://github.com/google/fonts/tree/main/ofl/yujiboku. Only the outline of
 one glyph ends up in the SVG, so the emblem needs no font to display. The
 ensō is drawn here: a brush stroke that starts heavy, thins, and frays into
 dry-brush bristles. Needs fontTools. After changing the emblem, run
-build_banner.py to copy it into banner.svg.
+build_graphics.py to copy it into banner.svg.
 """
 
 import math
