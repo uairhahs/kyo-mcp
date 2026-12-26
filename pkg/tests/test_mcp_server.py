@@ -836,3 +836,15 @@ class TestCloseNodesOnCreate:
         await self.fill()
         for title in ('"quoted" AND (NOT', "***", "経 の 糸"):
             assert "created" in await create_kyo_node(title=title, description="x")
+
+
+async def test_search_shows_a_tier_only_for_a_reviewed_node():
+    from kyo_mcp import store
+
+    node = await make_node("Gasket sizes")
+    result = await search_knowledge(search_term="gasket")
+    assert "\n**Gasket sizes**" in result and "Unverified" not in result
+    store.verify_concept(node, {"by": "alice", "at": "2999-01-01T00:00:00Z"})
+    store.update_concept(node, {"stale_after": "2000-01-01"})
+    result = await search_knowledge(search_term="gasket")
+    assert "\n[Human-Reviewed] [Stale] **Gasket sizes**" in result

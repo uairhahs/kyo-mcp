@@ -24,6 +24,10 @@
 ### Changed
 
 - Tools that take `node_id` also accept `id`.
+- Search results and project briefings show a trust tier only when there is a
+  current review. No tier means unverified.
+- The review queue puts notes shown in every project (tagged `global`, or of
+  type `user`) right after those changed since their last review.
 
 ### Fixed
 

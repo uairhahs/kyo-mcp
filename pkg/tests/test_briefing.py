@@ -19,13 +19,13 @@ async def test_exact_tag_budget_and_parity(capsys):
     add("rule", type="decision", title="決定")
     add("large", description="x" * 500)
     add("old", stale_after="2000-01-01")
-    text = briefing("alpha-app", 64)
-    assert len(text) <= 64 and "決定" in text and text.endswith("Omitted: 2")
+    text = briefing("alpha-app", 48)
+    assert len(text) <= 48 and "決定" in text and text.endswith("Omitted: 2")
     assert "wrong" not in briefing("alpha-app") and "pref" not in briefing("alpha-app")
     assert "pref" in briefing("alpha-app", include_global=True)
     assert "stale" in briefing("alpha-app")
-    assert text == await get_project_briefing("alpha-app", 64)
-    assert await run(["briefing", "alpha-app", "--budget", "64"]) == 0
+    assert text == await get_project_briefing("alpha-app", 48)
+    assert await run(["briefing", "alpha-app", "--budget", "48"]) == 0
     assert json.loads(capsys.readouterr().out) == text
 
 
@@ -33,6 +33,6 @@ def test_briefing_follows_replacements_once():
     add("new")
     add("past", status="deprecated", superseded_by="/concept/new.md")
     assert briefing("alpha-app").splitlines() == [
-        "new (concept, Unverified) new",
+        "new (concept) new",
         "Omitted: 0",
     ]

@@ -4,7 +4,7 @@ from kyo_mcp import database as db
 from kyo_mcp import store
 from kyo_mcp.common import is_stale
 from kyo_mcp.okf_schema import is_current_status, trust_tier
-from kyo_mcp.review import STEERING_TYPES
+from kyo_mcp.review import STEERING_TYPES, is_global
 
 
 def briefing(project: str, budget: int = 4000, include_global: bool = False) -> str:
@@ -17,9 +17,7 @@ def briefing(project: str, budget: int = 4000, include_global: bool = False) -> 
     for row in rows:
         tags = row.get("tags") or []
         local = project in tags
-        if not local and not (
-            include_global and ("global" in tags or row["type"] == "user")
-        ):
+        if not local and not (include_global and is_global(row)):
             continue
         node = store.resolve_superseded(row, paths)
         if not is_current_status(node.get("status")):
@@ -35,7 +33,9 @@ def briefing(project: str, budget: int = 4000, include_global: bool = False) -> 
             ["Human-Reviewed", "Machine-Confirmed", "Unverified"].index(tier),
             node["id"],
         )
-        label = f"{node['type']}, {tier}" + (", stale" if stale else "")
+        # Most notes are unverified, so only a review is worth the space.
+        label = node["type"] + (f", {tier}" if tier != "Unverified" else "")
+        label += ", stale" if stale else ""
         title = node.get("title") or node["id"]
         summary = node.get("description") or ""
         line = " ".join(f"{node['id']} ({label}) {title} {summary}".split())
