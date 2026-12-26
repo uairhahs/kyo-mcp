@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.16" src="https://img.shields.io/badge/version-0.3.16-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.17" src="https://img.shields.io/badge/version-0.3.17-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
 </p>
@@ -352,7 +352,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.16
+  by: kyo-mcp/0.3.17
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
