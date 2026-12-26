@@ -98,3 +98,50 @@ def test_mnemosyne_and_sync_all_dropped_when_unavailable(monkeypatch):
     names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
     assert not names & dropped
     assert "search_knowledge" in names
+
+
+async def test_core_tools_over_stdio(tmp_path):
+    """`--tools core` offers just the core tools, says so, and they and the
+    prompts work."""
+    import os
+    import sys
+
+    from kyo_mcp.mcp_server import CORE_NOTE, CORE_TOOLS
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "kyo_mcp.mcp_server", "--tools", "core"],
+        env={
+            **os.environ,
+            "KYO_BUNDLE_DIR": str(tmp_path / "core-bundle"),
+            "KYO_DB_PATH": str(tmp_path / "core.db"),
+        },
+    )
+    async with stdio_client(server) as (read, write):
+        async with ClientSession(read, write) as session:
+            hello = await session.initialize()
+            assert (hello.instructions or "").endswith(CORE_NOTE)
+            tools = {t.name for t in (await session.list_tools()).tools}
+            assert tools == set(CORE_TOOLS)
+            made = await session.call_tool(
+                "create_kyo_node", {"title": "Core", "description": "Core"}
+            )
+            assert not made.is_error
+            for prompt in ("curate_catalogue", "review_queue"):
+                assert (await session.get_prompt(prompt)).messages
+
+
+def test_prompts_and_instructions_name_only_core_tools():
+    """Otherwise they'd send an agent on a core server to a missing tool."""
+    import re
+
+    from kyo_mcp import mcp_server
+
+    text = mcp_server.INSTRUCTIONS + "".join(
+        inspect.getsource(getattr(mcp_server, name))
+        for name in ("curate_catalogue", "review_queue", "project_briefing")
+    )
+    tools = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+    assert (tools & set(re.findall(r"\w+", text))) <= set(mcp_server.CORE_TOOLS)

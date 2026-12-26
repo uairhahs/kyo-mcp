@@ -1669,7 +1669,7 @@ async def project_briefing(project: str) -> str:
         f"Brief me on the project `{project}` from my Kyo catalogue. These are "
         f"the current nodes {how}:\n\n{found}\n"
         "Read the ones that matter with get_kyo_node, and follow their links "
-        "(get_neighborhood) to related decisions. Then give me a short "
+        "to related decisions. Then give me a short "
         "briefing: what the project is, the decisions made and why, the "
         "conventions to follow, known problems and lessons, and anything that "
         "looks stale or contradictory. Cite node ids."
@@ -1732,6 +1732,23 @@ HINDSIGHT_TOOLS = (
     "trigger_consolidation",
 )
 MNEMOSYNE_TOOLS = ("sync_to_mnemosyne",)
+
+# What `--tools core` offers. Clients that load every tool pay for all the
+# schemas in each session, and nearly all calls go to the first five. The
+# server's instructions and prompts name the other two.
+CORE_TOOLS = (
+    "search_knowledge",
+    "get_kyo_node",
+    "create_kyo_node",
+    "update_kyo_node",
+    "link_kyo_nodes",
+    "lint_catalogue",
+    "verify_kyo_node",
+)
+CORE_NOTE = (
+    "\n\nThis server offers only Kyo's core tools. If a tool that a "
+    "description mentions is missing, the user can run it with kyo-cli."
+)
 
 
 def forbid_unknown_arguments() -> None:
@@ -1809,6 +1826,20 @@ def drop_unconfigured_tools() -> List[str]:
     return removed
 
 
+def keep_core_tools() -> List[str]:
+    """Remove every tool that isn't in CORE_TOOLS, and say so in the server's
+    instructions; returns the names removed."""
+    removed = [
+        tool.name
+        for tool in mcp._tool_manager.list_tools()
+        if tool.name not in CORE_TOOLS
+    ]
+    for name in removed:
+        mcp.remove_tool(name)
+    mcp._lowlevel_server.instructions = INSTRUCTIONS + CORE_NOTE
+    return removed
+
+
 def main(argv: Optional[List[str]] = None):
     """Entry point for the Kyo MCP service."""
     import argparse
@@ -1838,6 +1869,13 @@ def main(argv: Optional[List[str]] = None):
         "authentication: anyone who can reach the port can use every tool, "
         "including reading and writing bundle directories on this machine.",
     )
+    parser.add_argument(
+        "--tools",
+        choices=["all", "core"],
+        default="all",
+        help="core offers only the tools agents use most: "
+        f"{', '.join(CORE_TOOLS)} (default: all)",
+    )
     args = parser.parse_args(argv)
     http = args.transport != "stdio"
     if http and not _is_loopback(args.host) and not args.allow_remote:
@@ -1858,6 +1896,8 @@ def main(argv: Optional[List[str]] = None):
     dropped = drop_unconfigured_tools()
     if dropped:
         log.info(f"Unconfigured memory-system tools not offered: {', '.join(dropped)}")
+    if args.tools == "core":
+        log.info(f"Core tools only; {len(keep_core_tools())} others not offered")
     log.info(f"Starting Kyo Knowledge Catalogue with {args.transport} transport...")
     worker = sync.Worker() if sync.automatic() else None
     if worker:
