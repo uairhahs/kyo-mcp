@@ -785,3 +785,54 @@ async def test_an_outdated_server_says_so_once(monkeypatch):
     told = await search_knowledge("Findable")
     assert "999.0.0" in told and "Restart" in told and "Findable" in told
     assert "999.0.0" not in await search_knowledge("Findable")
+
+
+class TestCloseNodesOnCreate:
+    TITLE = "Restarting the sync service hangs"
+
+    async def fill(self):
+        """Enough unrelated notes for words to tell notes apart."""
+        for n in range(12):
+            await make_node(f"Filler{n} topic{n}", description=f"About thing{n}")
+
+    async def create(self, **kwargs):
+        return await create_kyo_node(
+            title="The sync service hangs on restart",
+            description="Stopping it takes a while",
+            **kwargs,
+        )
+
+    async def test_a_close_node_is_named(self):
+        await self.fill()
+        close = await make_node(self.TITLE)
+        result = await self.create()
+        assert f"- {close} ({self.TITLE})" in result and result.count("\n- ") == 1
+        assert node_id_of(result) != close
+
+    async def test_not_when_linked_retired_or_unrelated(self):
+        await self.fill()
+        close = await make_node(self.TITLE)
+        assert "Close existing" not in await self.create(links=[{"target_id": close}])
+        assert "Close existing" not in await create_kyo_node(
+            title="Bread needs salt", description="And an oven"
+        )
+
+    async def test_a_retired_node_is_not_named(self):
+        await self.fill()
+        await make_node(self.TITLE, status="deprecated")
+        assert "Close existing" not in await self.create()
+
+    async def test_a_failure_does_not_undo_the_create(self):
+        import sqlite3
+
+        with patch(
+            "kyo_mcp.mcp_server.close_concepts", side_effect=sqlite3.OperationalError
+        ):
+            result = await self.create()
+        assert "created successfully" in result
+        assert get_concept_by_id(node_id_of(result))
+
+    async def test_odd_text_is_safe(self):
+        await self.fill()
+        for title in ('"quoted" AND (NOT', "***", "経 の 糸"):
+            assert "created" in await create_kyo_node(title=title, description="x")

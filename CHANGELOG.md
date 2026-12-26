@@ -7,6 +7,10 @@
 - `create_kyo_node` takes `links`, and `create_concept` takes `--link`, so a
   new note is linked in the same write. If a target doesn't exist, nothing is
   created.
+- Creating a note names up to three close existing ones that it isn't linked
+  to, so an agent can link them or update one instead.
+- `lint` reports current notes whose titles differ only in punctuation or
+  case, as `similar_titles`.
 - `kyo-cli sync refuse --reason TEXT` makes `sync setup` and `sync join` fail
   on a device whose notes another tool syncs. `sync allow` undoes it, and
   `doctor` shows it.

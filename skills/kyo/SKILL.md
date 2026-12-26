@@ -89,8 +89,9 @@ sources, stale_after, ...)`:
   URL, commit or "session on 2026-12-07". Give at least one.
 - **stale_after**: a date to re-check, for anything likely to drift
   (versions, measurements, temporary workarounds).
-- **links**: the concepts it relates to, each `{"target_id": ...,
-"relation_type": ...}`.
+- **links**: the concepts it relates to, each
+  `{"target_id": ..., "relation_type": ...}`. The answer names close existing concepts that aren't linked: link them,
+  or, if one already covers this, update that one and retire the new one.
 
 Prefer updating to creating. `mcp__kyo__update_kyo_node(node_id, ...)`
 changes only the fields you pass (including `sources` and `ontology`).

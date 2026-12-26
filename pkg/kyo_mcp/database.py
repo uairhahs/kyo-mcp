@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import platformdirs
 from kyo_mcp.bundle_format import body_sections
 from kyo_mcp.common import freshness
-from kyo_mcp.okf_schema import OKFConcept, trust_tier
+from kyo_mcp.okf_schema import OKFConcept, is_current_status, trust_tier
 
 # Explicit override for the default database location. Tests and embedders
 # may set this directly; otherwise the path comes from the environment (see
@@ -807,6 +807,63 @@ def first_matches(
     partial = [r for r in rows if r.get("partial_match")]
     room = max(0, _PARTIAL_FILL - len(full))
     return (full + partial[:room])[:limit]
+
+
+# How close a note must be to be worth naming: its score for another note's
+# title and description, as a share of that note's own. Measured on a real
+# catalogue of 273 notes, 0.25 named something for 59% of them, and 37% of
+# what it named was already linked by hand; 0.15 named something for 93%.
+_CLOSE = 0.25
+# In a very small catalogue most words are in most notes, so no word tells
+# notes apart and every score is near zero.
+_MIN_OWN_SCORE = 1.0
+_MAX_CLOSE_WORDS = 40
+
+
+def close_concepts(
+    concept_id: str, limit: int = 3, db_path: Optional[Path] = None
+) -> List[Dict[str, str]]:
+    """Up to `limit` current concepts, as id and title, that say much the
+    same as this one and aren't linked with it, closest first."""
+    connection = get_connection(db_path)
+    row = connection.execute(
+        "SELECT title, description FROM knowledge_concepts WHERE id = ?",
+        (concept_id,),
+    ).fetchone()
+    if row is None:
+        return []
+    text = f"{row['title'] or ''} {row['description'] or ''}".lower()
+    words = [
+        w
+        for w in dict.fromkeys(re.findall(r"\w+", text))
+        if len(w) > 1 and w not in _STOPWORDS
+    ][:_MAX_CLOSE_WORDS]
+    if not words:
+        return []
+    scored = (
+        "SELECT c.id AS id, c.title AS title, c.status AS status, "
+        f"-bm25(knowledge_fts, {_FTS_BM25_WEIGHTS}) AS score "
+        "FROM knowledge_fts f JOIN knowledge_concepts c ON c.rowid = f.rowid "
+        "WHERE knowledge_fts MATCH ?"
+    )
+    match = " OR ".join(f'"{w}"' for w in words)
+    own = connection.execute(f"{scored} AND c.id = ?", (match, concept_id)).fetchone()
+    if own is None or own["score"] < _MIN_OWN_SCORE:
+        return []
+    linked = {concept_id}
+    for link in get_links(concept_id, db_path=db_path):
+        linked.update((link["source_id"], link["target_id"]))
+    ranked = connection.execute(
+        f"{scored} ORDER BY score DESC LIMIT ?", (match, limit + len(linked) + 20)
+    )
+    close = [
+        {"id": r["id"], "title": r["title"] or ""}
+        for r in ranked
+        if r["id"] not in linked
+        and is_current_status(r["status"])
+        and r["score"] >= _CLOSE * own["score"]
+    ]
+    return close[:limit]
 
 
 _SEARCH_FIELDS = {
