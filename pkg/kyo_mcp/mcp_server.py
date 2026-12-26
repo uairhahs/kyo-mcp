@@ -20,6 +20,7 @@ import functools
 import ipaddress
 import itertools
 import logging
+import sqlite3
 from contextvars import ContextVar
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -41,6 +42,7 @@ from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import catalogue_stats as get_catalogue_stats
 from kyo_mcp.database import (
     clear_pending_deletion,
+    close_concepts,
     explain_matches,
     first_matches,
     get_concept_by_id,
@@ -270,6 +272,7 @@ async def create_kyo_node(
     `x-kyo-ontology` (mapping with `scheme`, `concept_uri`, and optional
     `in_scheme`). `links` connects the node to those it relates to, as
     link_kyo_nodes does; if a target doesn't exist, nothing is created.
+    The answer names close existing nodes, if there are any.
     """
     parsed_sources = _parse_sources(sources) if sources else []
     try:
@@ -321,7 +324,24 @@ async def create_kyo_node(
     linked = f" | Links: {len(saved['file_links'] or [])}" if wanted else ""
     return (
         f"Node created successfully: {okf_schema.id} ({okf_schema.title}) | "
-        f"Trust Tier: Unverified{linked} | File: {file}"
+        f"Trust Tier: Unverified{linked} | File: {file}{_close_note(saved['id'])}"
+    )
+
+
+def _close_note(node_id: str) -> str:
+    """Nodes to link the new one to, or to update instead of keeping both.
+    The node is already written, so a failure here is only logged."""
+    try:
+        close = close_concepts(node_id)
+    except sqlite3.Error:
+        logging.getLogger("kyo").exception("Looking for close nodes failed")
+        return ""
+    if not close:
+        return ""
+    return (
+        "\nClose existing nodes, not linked to it. Link those it relates to. If "
+        "one already covers this, update that one and retire this one:\n"
+        + "\n".join(f"- {c['id']} ({one_line(c['title'])})" for c in close)
     )
 
 
@@ -1500,8 +1520,8 @@ async def lint_catalogue(checks: Optional[List[str]] = None, limit: int = 20) ->
     `checks` picks some of: unreadable, conflicts, broken_links,
     superseded_by_unresolved, malformed_stale_after, stale,
     review_outdated, deprecated_without_replacement, unknown_status,
-    duplicates, orphans, no_description, no_sources, unverified,
-    not_concepts. Each check reports its total and up to `limit` nodes."""
+    duplicates, similar_titles, orphans, no_description, no_sources,
+    unverified, not_concepts. Each check reports its total and up to `limit` nodes."""
     try:
         report = await _blocking(lint_catalogue_report, limit=limit, checks=checks)
     except ValueError as e:
@@ -1580,7 +1600,9 @@ async def curate_catalogue() -> str:
         "stay as it is. For conflicts, x-kyo-conflicts in the node holds both "
         "versions: find out which is right, and update the node with "
         "conflicts_settled=True. For duplicates, keep the fuller one, carry over what "
-        "only the other says, and retire the other in its favour. Link an "
+        "only the other says, and retire the other in its favour. Do the same for "
+        "similar_titles if both are about the same thing; if not, retitle one so "
+        "they can be told apart. Link an "
         "orphan to the concepts it relates to "
         "(search_knowledge, then link_kyo_nodes). Ask me before deleting "
         "anything. Reviews are mine to give: the review_queue prompt takes me "

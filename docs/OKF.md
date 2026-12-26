@@ -143,7 +143,7 @@ than the last change.
 the bundle follows the specification, but what in it needs a person's
 attention. Its checks are broken links, unresolved `superseded_by`,
 malformed or passed `stale_after`, outdated reviews, deprecated nodes with
-no replacement, unknown statuses, duplicates, conflicts left by a merge, orphans, and nodes without a description,
+no replacement, unknown statuses, duplicates, titles that differ only in punctuation, conflicts left by a merge, orphans, and nodes without a description,
 sources, or a current review. Every check reports its total, even when the
 list is cut at `limit`. A source on the machine's own disk (`~/...`, or
 an absolute path such as `/home/...`) is not counted as a broken link,

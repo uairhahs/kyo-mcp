@@ -63,6 +63,7 @@ import argparse
 import asyncio
 import inspect
 import json
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -73,6 +74,7 @@ from kyo_mcp.bundle_format import DEFAULT_RELATION, replace_once, select_section
 from kyo_mcp.common import GENERATOR, VERSION, freshness, new_node_id, now_iso
 from kyo_mcp.database import (
     catalogue_stats,
+    close_concepts,
     explain_matches,
     first_matches,
     get_concept_by_id,
@@ -326,7 +328,18 @@ def cmd_create_concept(args: argparse.Namespace) -> Any:
         "concept_id": concept_dict["id"],
         "links": len(links),
         "file": str(store.concept_file(saved["bundle_path"])),
+        "close": _close_concepts(concept_dict["id"]),
     }
+
+
+def _close_concepts(concept_id: str) -> list[dict[str, str]]:
+    """Existing concepts to link the new one to, or update instead. It is
+    already written, so a failure here must not look like one there."""
+    try:
+        return close_concepts(concept_id)
+    except sqlite3.Error as e:
+        print(f"kyo: looking for close concepts failed: {e}", file=sys.stderr)
+        return []
 
 
 def cmd_update_concept(args: argparse.Namespace) -> Any:

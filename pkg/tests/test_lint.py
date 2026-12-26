@@ -139,6 +139,23 @@ class TestLint:
             "same as "
         )
 
+    def test_similar_titles(self):
+        root = store.bundle_dir()
+        for name, title, extra in (
+            ("a", "Push to all remotes", "description: One."),
+            ("b", "push to all remotes.", "description: Two."),
+            ("c", "Push to all remotes", "description: One."),  # a duplicate of a
+            ("d", "Push to all remotes!", "status: deprecated"),
+            ("e", "Push to some remotes", "description: One."),
+            ("f", "'...'", "description: One."),
+            ("g", "'!'", "description: One."),
+        ):
+            edit(root / f"{name}.md", f"---\ntype: t\ntitle: {title}\n{extra}\n---\n")
+        report = lint_catalogue(checks=["duplicates", "similar_titles"])
+        assert paths(report, "duplicates") == ["c.md"]
+        assert paths(report, "similar_titles") == ["b.md"]
+        assert "similar_titles" not in URGENT
+
     def test_unknown_check(self):
         with pytest.raises(ValueError, match="Unknown check"):
             lint_catalogue(checks=["vibes"])

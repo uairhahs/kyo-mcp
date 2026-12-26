@@ -505,3 +505,16 @@ async def test_doctor_reports_versions_and_a_refused_sync(capsys):
     _, out, _ = await run_cli(capsys, "doctor")
     assert out["sync"]["refused_reason"] == "Resilio does it"
     assert [p["code"] for p in out["problems"]] == ["outdated_kyo"]
+
+
+async def test_create_concept_names_close_ones(capsys):
+    for n in range(12):
+        await run_cli(capsys, "create_concept", f"Filler{n}", f"About thing{n}")
+    _, first, _ = await run_cli(
+        capsys, "create_concept", "Sync service hangs", "On restart"
+    )
+    assert first["close"] == []
+    _, out, _ = await run_cli(
+        capsys, "create_concept", "Sync service hangs again", "On stop"
+    )
+    assert [c["id"] for c in out["close"]] == [first["concept_id"]]
