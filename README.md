@@ -403,6 +403,13 @@ idempotent and open-world hints), so a client can tell a lookup from a
 change without going by the name. Failures come back as MCP tool errors,
 not as successful results containing error text.
 
+Clients that load every tool pay for all their descriptions in each
+session. Start the server with `--tools core` to offer only
+`search_knowledge`, `get_kyo_node`, `create_kyo_node`, `update_kyo_node`,
+`link_kyo_nodes`, `lint_catalogue` and `verify_kyo_node`, about 40% of the
+text. The prompts still work, and `kyo-cli` still does the rest. Clients that
+fetch tool descriptions on demand gain little from it.
+
 **Catalogue**
 
 Use `get_project_briefing` or `kyo-cli briefing PROJECT` for an exact

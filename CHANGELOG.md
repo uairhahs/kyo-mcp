@@ -11,6 +11,8 @@
   to, so an agent can link them or update one instead.
 - `lint` reports current notes whose titles differ only in punctuation or
   case, as `similar_titles`.
+- `kyo-mcp --tools core` offers only the seven tools agents use most, about
+  40% of the text a client loads. The default is still every tool.
 - `kyo-cli sync refuse --reason TEXT` makes `sync setup` and `sync join` fail
   on a device whose notes another tool syncs. `sync allow` undoes it, and
   `doctor` shows it.
