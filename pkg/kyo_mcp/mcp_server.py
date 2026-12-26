@@ -833,7 +833,8 @@ async def search_knowledge(
       deprecated nodes with their `superseded_by` successors and omitting
       deprecated nodes without a replacement or unknown statuses.
 
-    Results show each node's description and, when the query matched in the
+    A result shows its trust tier only if it has a current review. Results
+    show each node's description and, when the query matched in the
     body, a short highlighted match snippet. The answer starts with the total
     number of matches, before `limit`; partial matches are counted apart.
     A large node also shows its size and the sections that matched, which
@@ -893,17 +894,20 @@ async def search_knowledge(
         f"showing {len(results)}\n---\n"
     )
     for r in results:
+        # Most nodes are unverified, so only a review is worth a badge.
+        tier = _tier(r)
+        badge = f"[{tier}] " if tier != "Unverified" else ""
         state = freshness(r.get("stale_after"))
         stale = {
             "fresh": "",
-            "stale": " [Stale]",
-            "malformed": " [Stale: bad stale_after]",
+            "stale": "[Stale] ",
+            "malformed": "[Stale: bad stale_after] ",
         }[state]
         row_status = r.get("status", "stable")
         if row_status == "deprecated" and r.get("superseded_by"):
             row_status += f", superseded by {r['superseded_by']}"
         output += (
-            f"[{_tier(r)}]{stale} **{r['title']}** ({r['type']}, {row_status})"
+            f"{badge}{stale}**{r['title']}** ({r['type']}, {row_status})"
             f"{' [partial match]' if r['partial_match'] else ''}\n"
             f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
         )
@@ -1636,8 +1640,8 @@ async def review_queue(count: int = 5) -> str:
     return (
         f"Take me through reviewing concepts in my Kyo catalogue. {len(queue)} "
         f"current concept(s) wait for a review; these {len(shown)} come first "
-        "(changed ones, then the kinds that steer agents, then the most "
-        "linked-to):\n\n" + "\n".join(lines) + "\n\n"
+        "(changed ones, then those shown in every project, then the kinds that "
+        "steer agents, then the most linked-to):\n\n" + "\n".join(lines) + "\n\n"
         "One at a time: read it with get_kyo_node, check its claims against "
         "the live system or the source it cites, and show me a short summary: "
         "what it says, what you checked, and anything wrong or out of date. "

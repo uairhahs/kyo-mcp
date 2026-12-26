@@ -500,7 +500,9 @@ During `kyo-cli review`, press `d` to compare the current type, title,
 description and body with the last human review. Kyo follows the note
 across moves in local history. If it cannot match the reviewed fingerprint,
 it explains why and shows the complete current note. Pressing `d` leaves
-the review pending.
+the review pending. Notes changed since their last review come first, then
+those shown in every project (tagged `global`, or of type `user`), then the
+types that steer agents, such as decisions, then the most linked-to.
 
 Run `kyo-cli doctor` to check which bundle, index and history paths are
 active and whether sync needs attention. It works offline and skips
