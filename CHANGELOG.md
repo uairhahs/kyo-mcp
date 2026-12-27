@@ -9,6 +9,10 @@
 - `validate_bundle` and exports warned (`W103`) about a reviewer or author
   whose name has a space, such as `human:Ada Lovelace`, which the
   specification allows. `--strict` failed because of it.
+- `lint` lists a root `index.md` that isn't valid UTF-8 as `unreadable`.
+- `upgrade_bundle --write` replaced a root `index.md` it couldn't read (not
+  valid UTF-8, or broken YAML) with one holding only `okf_version`. It now
+  stops with an error that names the file, and changes nothing.
 
 ## 0.3.17 (2026-12-26)
 

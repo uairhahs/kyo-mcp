@@ -179,3 +179,15 @@ class TestLint:
         assert out["checks"]["stale"]["total"] == 1
         assert await cli_run(["lint", "--check", "stale", "--strict"]) == 1
         capsys.readouterr()
+
+
+def test_a_root_index_that_is_not_utf8_is_unreadable():
+    root = store.bundle_dir()
+    edit(root / "a.md", "---\ntype: t\n---\n")
+    assert paths(lint_catalogue(), "unreadable") == []  # no index.md is fine
+    edit(root / "index.md", '---\nokf_version: "0.3"\ntitle: Café\n---\n')
+    assert paths(lint_catalogue(), "unreadable") == []
+    (root / "index.md").write_bytes(b"---\ntitle: Caf\xe9\n---\n")
+    report = lint_catalogue()
+    assert paths(report, "unreadable") == ["index.md"]
+    assert "utf-8" in report["checks"]["unreadable"]["items"][0]["detail"]
