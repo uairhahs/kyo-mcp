@@ -568,3 +568,55 @@ class TestInterfaces:
         assert json.loads(capsys.readouterr().out)["validation"]["conformant"]
         assert await cli_run(["refresh"]) == 0
         assert json.loads(capsys.readouterr().out)["errors"] == []
+
+
+class TestValidatorCorrections:
+    """Bugs of the vendored validator that bundle._Checker works around."""
+
+    BAD = b"---\ntype: Reference\ntitle: Caf\xe9\n---\n\nBody.\n"
+
+    def test_a_note_that_is_not_utf8_is_named_and_the_rest_checked(self, tmp_path):
+        root = make_bundle(
+            tmp_path, {"good.md": "---\ntype: t\ngenerated: {by: nobody}\n---\n"}
+        )
+        (Path(root) / "sub").mkdir()
+        (Path(root) / "sub" / "cafe.md").write_bytes(self.BAD)
+        result = validate_bundle(root)
+        assert not result["conformant"]
+        assert [(e["code"], e["path"], e["line"]) for e in result["errors"]] == [
+            ("K001", "sub/cafe.md", 3)
+        ]
+        assert "good.md" in {w["path"] for w in result["warnings"]}
+        assert (result["files_checked"], result["concepts"]) == (2, 1)
+
+    def test_a_root_index_that_is_not_utf8_is_reported_once(self, tmp_path):
+        root = make_bundle(tmp_path, {"good.md": "---\ntype: t\n---\n"})
+        (Path(root) / "index.md").write_bytes(
+            b'---\nokf_version: "0.3"\ntitle: Caf\xe9\n---\n'
+        )
+        result = validate_bundle(root)
+        assert [(e["code"], e["path"]) for e in result["errors"]] == [
+            ("K001", "index.md")
+        ]
+        assert result["concepts"] == 1
+
+    @pytest.mark.parametrize(
+        ("actor", "accepted"),
+        [
+            ("human:Ada Lovelace", True),
+            ("team:Finance and Planning", True),
+            ("human:ada", True),
+            ("kyo-mcp/0.3.17", True),
+            ("Ada Lovelace", False),
+            ("human:", False),
+            ("human: Ada", False),
+            ("some tool/1.0", False),
+        ],
+    )
+    def test_an_actor_id_may_contain_spaces(self, tmp_path, actor, accepted):
+        text = (
+            f"---\ntype: t\nverified:\n  - by: {json.dumps(actor)}\n"
+            '    at: "2026-01-01"\n---\n'
+        )
+        found = validate_bundle(make_bundle(tmp_path, {"c.md": text}))["warnings"]
+        assert ("W103" in {w["code"] for w in found}) is not accepted

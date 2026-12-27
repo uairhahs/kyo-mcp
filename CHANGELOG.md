@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `validate_bundle` stopped at a file that isn't valid UTF-8, without naming
+  it. It now reports the file as an error (`K001`) and checks the rest.
+- `validate_bundle` and exports warned (`W103`) about a reviewer or author
+  whose name has a space, such as `human:Ada Lovelace`, which the
+  specification allows. `--strict` failed because of it.
+
 ## 0.3.17 (2026-12-26)
 
 ### Added
