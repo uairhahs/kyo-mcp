@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.17" src="https://img.shields.io/badge/version-0.3.17-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.18" src="https://img.shields.io/badge/version-0.3.18-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
 </p>
@@ -32,6 +32,34 @@ process. It can stand in for an agent's own memory, such as
 [Claude Code's](#claude-code). If you run [Hindsight](#hindsight), Kyo can
 also sync to it for semantic recall, and to Mnemosyne for spaced
 repetition.
+
+## Contents
+
+- [Why Kyo](#why-kyo)
+- [Quick start](#quick-start)
+- [Claude Code](#claude-code)
+- [History](#history)
+  - [Catch up after time away](#catch-up-after-time-away)
+  - [Recover one note](#recover-one-note)
+- [Sync between devices](#sync-between-devices)
+  - [Preview changes and resolve conflicts](#preview-changes-and-resolve-conflicts)
+  - [As an off-site copy](#as-an-off-site-copy)
+- [A concept](#a-concept)
+- [How it works](#how-it-works)
+- [Tools](#tools)
+  - [Resources and prompts](#resources-and-prompts)
+- [Command line](#command-line)
+- [OKF v0.3](#okf-v03)
+  - [Upgrading from Kyo 0.2](#upgrading-from-kyo-02)
+- [Configuration](#configuration)
+- [Safety](#safety)
+  - [Moving the bundle](#moving-the-bundle)
+- [Hindsight](#hindsight)
+- [Running as a service](#running-as-a-service)
+- [Development](#development)
+- [Credits](#credits)
+- [License](#license)
+- [Contributing](#contributing)
 
 ## Why Kyo
 
@@ -352,7 +380,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.17
+  by: kyo-mcp/0.3.18
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -392,8 +420,8 @@ x-kyo-links:
   <img src="docs/assets/how.svg" alt="Agents, through MCP tools, and kyo-cli write through Kyo, which writes the file and then indexes it. You read and edit the same files directly. The files are the source of truth; the SQLite index is rebuilt from them." width="100%">
 </p>
 
-Every tool and CLI command first refreshes the index from the files. Only
-files whose size or modification time changed are re-read, and only those
+Tools, and CLI commands that use the index, first refresh it from the files.
+Only files whose size or modification time changed are re-read, and only those
 whose content changed are re-indexed. Every write goes through the store,
 which writes the file and then indexes it, holding a lock that several
 server processes and the CLI share. Graph queries build a NetworkX view on
@@ -409,9 +437,10 @@ not as successful results containing error text.
 Clients that load every tool pay for all their descriptions in each
 session. Start the server with `--tools core` to offer only
 `search_knowledge`, `get_kyo_node`, `create_kyo_node`, `update_kyo_node`,
-`link_kyo_nodes`, `lint_catalogue` and `verify_kyo_node`, about 40% of the
-text. The prompts still work, and `kyo-cli` still does the rest. Clients that
-fetch tool descriptions on demand gain little from it.
+`link_kyo_nodes`, `lint_catalogue` and `verify_kyo_node`. That is about half
+of the text, or 40% if the memory system tools are on too. The prompts still
+work, and `kyo-cli` still does the rest. Clients that fetch tool descriptions
+on demand gain little from it.
 
 **Catalogue**
 
@@ -421,16 +450,17 @@ omitted count. Set `include_global` to include global guidance and user
 preferences. The existing project briefing prompt also supports full-text
 lookup when a tag has no matches.
 
-| Tool                 | What it does                                                                                                                                                   |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`    | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                              |
-| `get_kyo_node`       | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
-| `update_kyo_node`    | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
-| `move_kyo_node`      | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
-| `delete_kyo_node`    | Delete a node, its links and its synced memories                                                                                                               |
-| `search_knowledge`   | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only`                                               |
-| `catalogue_stats`    | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags                                                       |
-| `refresh_okf_bundle` | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                    |
+| Tool                   | What it does                                                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_kyo_node`      | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                              |
+| `get_kyo_node`         | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
+| `update_kyo_node`      | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
+| `move_kyo_node`        | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
+| `delete_kyo_node`      | Delete a node, its links and its synced memories                                                                                                               |
+| `search_knowledge`     | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only`                                               |
+| `get_project_briefing` | Current guidance for an exact project tag, within a character budget                                                                                           |
+| `catalogue_stats`      | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags                                                       |
+| `refresh_okf_bundle`   | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                    |
 
 **Graph**
 
@@ -439,13 +469,14 @@ that depend on a changed fact. Each result includes a shortest path back
 to the source. By default the search follows incoming `depends_on` and
 `derives_from` links up to three hops, including through retired notes.
 
-| Tool               | What it does                                  |
-| ------------------ | --------------------------------------------- |
-| `link_kyo_nodes`   | Add a typed, directed link                    |
-| `unlink_kyo_nodes` | Remove links between two nodes                |
-| `get_node_links`   | A node's incoming and outgoing links          |
-| `find_path`        | The shortest chain of links between two nodes |
-| `get_neighborhood` | The nodes within a few links of one node      |
+| Tool                    | What it does                                                        |
+| ----------------------- | ------------------------------------------------------------------- |
+| `link_kyo_nodes`        | Add a typed, directed link                                          |
+| `unlink_kyo_nodes`      | Remove links between two nodes                                      |
+| `get_node_links`        | A node's incoming and outgoing links                                |
+| `find_path`             | The shortest chain of links between two nodes                       |
+| `get_neighborhood`      | The nodes within a few links of one node                            |
+| `get_dependency_impact` | The current nodes that depend on one, with a shortest path for each |
 
 **Trust and curation**
 
@@ -555,6 +586,7 @@ update_concept <id> [--expected-revision REV] [--title T] [--summary D]
                [--old-text TEXT --new-text TEXT] [--add-tag T] [--remove-tag T]
                [--tag T | --clear-tags] [--status S] [--resource-uri URI]
                [--stale-after D] [--superseded-by ID] [--source S | --clear-sources]
+               [--conflicts-settled]
 edit <id>
 create_link <source> <target> <relation>
 delete_link <source> <target> [--relation REL]   (alias: unlink_concepts)
@@ -611,8 +643,8 @@ highlights:
 - `superseded_by` retires a concept in favour of another (§5.4).
 - Links and path fields resolve the same way, and both are graph edges
   (§6).
-- Kyo's own keys are `x-kyo-id`, `x-kyo-links` and `x-kyo-ontology`
-  (§4.1).
+- Kyo's own keys are `x-kyo-id`, `x-kyo-links`, `x-kyo-ontology` and, while
+  a sync conflict is unsettled, `x-kyo-conflicts` (§4.1).
 
 Kyo stores Attested Computations (§10) but doesn't run them, so it never
 presents a value as attested. Typed relationships remain a Kyo extension,
@@ -638,6 +670,7 @@ a review older than a node's last change no longer counts.
 | `KYO_DB_PATH`            | The SQLite index file                                                                                                      |
 | `KYO_PROJECTS_DIR`       | The folders projects live in, joined with the path separator (default: `~/Projects`); a project's tag is its path below it |
 | `KYO_DATA_DIR`           | Directory for `kyo_catalog.db` when `KYO_DB_PATH` is unset (default: the platform data dir, such as `~/.local/share/kyo`)  |
+| `KYO_SYNC_AUTO`          | `0` turns off automatic sync, leaving it to `kyo-cli sync now` (default: on)                                               |
 | `HINDSIGHT_API_BASE_URL` | Hindsight API, such as `http://localhost:8888`. Unset (the default), Hindsight is off                                      |
 | `HINDSIGHT_API_KEY`      | Bearer token, for a Hindsight that requires one                                                                            |
 | `HINDSIGHT_NAMESPACE`    | Hindsight namespace (default: `default`)                                                                                   |
@@ -647,8 +680,8 @@ a review older than a node's last change no longer counts.
 ## Safety
 
 - **One writer at a time.** Writes hold an exclusive lock on
-  `<database>.lock`, shared by every server process and the CLI (POSIX; on
-  Windows the lock is per process).
+  `<database>.lock`, shared by every server process and the CLI, on Windows
+  too.
 - **No mass deletion by accident.** Deleting a file deletes its node. But
   if two or more files are gone and they are more than half the
   catalogue, which is what an unmounted or half-synced bundle looks like,
@@ -658,6 +691,11 @@ a review older than a node's last change no longer counts.
 - **The right bundle.** The index remembers which bundle it was built
   from, and refuses to refresh from another, such as a
   `KYO_BUNDLE_DIR` that is unset or out of date.
+- **A file mid-edit is kept.** A concept that stops parsing keeps its last
+  indexed version until it parses again.
+- **Loopback by default.** The HTTP transports have no authentication, so
+  a `--host` off loopback is refused unless you pass `--allow-remote`.
+  Prefer 127.0.0.1 behind an authenticating proxy.
 
 ### Moving the bundle
 
@@ -667,14 +705,8 @@ and nothing is re-indexed. If you already moved or copied the folder
 yourself, the same command adopts it, provided it holds at least half of
 the catalogue's concept files, so a wrong folder is never taken for it.
 Then set `KYO_BUNDLE_DIR` to the new folder wherever Kyo runs and restart
-running servers. Until you do, they refuse to start and name the new
-folder.
-
-- **A file mid-edit is kept.** A concept that stops parsing keeps its last
-  indexed version until it parses again.
-- **Loopback by default.** The HTTP transports have no authentication, so
-  a `--host` off loopback is refused unless you pass `--allow-remote`.
-  Prefer 127.0.0.1 behind an authenticating proxy.
+running servers. Until you do, their tools fail with an error that names the
+new folder.
 
 ## Hindsight
 
@@ -697,6 +729,8 @@ Syncing is asynchronous: `sync_to_hindsight` queues the node and returns,
 and `check_hindsight_sync_status` or the next `sync_all_to_memory_systems`
 records when extraction finishes. Unchanged nodes are skipped, and the
 memories of nodes deleted outside Kyo are removed on the next full sync.
+Retiring a node works the same way: recall leaves it out once the node has
+been synced again.
 `sync_all --verify` also checks each node's document in Hindsight, resubmits
 any that is missing or out of date, and reports documents in the bank that
 no node owns, such as memories synced before Kyo sent node ids. It leaves
@@ -713,9 +747,9 @@ No system packaging ships with this repo. Run Kyo with uv (`uvx kyo-mcp`, or
 `uv tool install kyo-mcp`) under whatever your system uses, such as a
 systemd unit running
 `kyo-mcp --transport streamable-http --host 127.0.0.1 --port 8000` with
-`KYO_DATA_DIR` set to a writable directory. nixpkgs' `mcp` is 1.x, too old
-for this server, so Nix users should build from `pkg/uv.lock` (with uv2nix,
-for example).
+`KYO_DATA_DIR` set to a writable directory. Kyo needs `mcp` 2.x. nixpkgs has
+it from 26.11, but 26.05 has 1.x, so Nix users there should build from
+`pkg/uv.lock` (with uv2nix, for example).
 
 ## Development
 
@@ -736,7 +770,17 @@ pkg/kyo_mcp/
   bundle_format.py  paths, ids, links and path fields
   bundle.py         import, export and validation
   lint.py           the curation report
+  review.py         the review queue, and the diff since a review
+  briefing.py       project briefings
+  graph.py          graph queries and dependency impact
   history.py        the optional git history of the bundle
+  changes.py        what changed since a date
+  recovery.py       restore one note from history
+  sync.py           sync through a git remote
+  merge.py          merge two devices' edits
+  conflicts.py      list and settle sync conflicts
+  doctor.py         local paths and sync checks
+  editor.py         kyo-cli edit
   upgrade.py        v0.2 to v0.3 migration
   bridge.py         Hindsight and Mnemosyne
   claude_code.py    Claude Code memory import and SessionStart hook

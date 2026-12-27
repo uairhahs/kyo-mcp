@@ -13,6 +13,7 @@ metadata (§8.1) of the store's own root `index.md`.
 import datetime
 import json
 import posixpath
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -346,13 +347,72 @@ def _import_files(
 # --- Validation --------------------------------------------------------------
 
 
+# Kyo's own finding code, apart from the validator's (E, W and I).
+NOT_UTF8 = "K001"
+_SCHEME_ACTOR = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:\S.*")
+
+
+class _BundlePath(type(Path())):
+    """A path in a bundle being checked. Text that isn't UTF-8 is read with
+    replacement characters, and noted in `undecodable` (file -> line), which
+    every path made from this one shares."""
+
+    undecodable: Dict[str, int]
+
+    def with_segments(self, *segments: Any) -> "_BundlePath":
+        path = type(self)(*segments)
+        path.undecodable = self.undecodable
+        return path
+
+    def read_text(self, *args: Any, **kwargs: Any) -> str:
+        try:
+            return super().read_text(*args, **kwargs)
+        except UnicodeDecodeError as e:
+            self.undecodable[str(self)] = e.object.count(b"\n", 0, e.start) + 1
+            return super().read_text(encoding="utf-8", errors="replace")
+
+
+class _Checker(okf_validate.Checker):
+    """The specification's validator, which is vendored unmodified, without
+    two of its reported bugs. Remove each part once upstream fixes it:
+
+    - a file that isn't UTF-8 stops the whole run
+      (open-knowledge-format/open-knowledge-format#21)
+    - an actor whose id has a space gets W103, though an id is an opaque
+      string, §7 (open-knowledge-format/open-knowledge-format#22)
+    """
+
+    def __init__(self, bundle: Path, now: datetime.datetime) -> None:
+        root = _BundlePath(bundle)
+        root.undecodable = self.undecodable = {}
+        super().__init__(root, now)
+
+    def run(self) -> None:
+        super().run()
+        # What else was found in such a file is about the replaced text.
+        bad = {
+            Path(file).relative_to(self.bundle).as_posix(): line
+            for file, line in self.undecodable.items()
+        }
+        self.findings = [f for f in self.findings if f.path not in bad]
+        for path, line in sorted(bad.items()):
+            self.error(
+                self.bundle / path, line, NOT_UTF8, "not valid UTF-8 (section 4)"
+            )
+
+    def check_actor(self, path: Path, field: str, value: Any) -> None:
+        if not (isinstance(value, str) and _SCHEME_ACTOR.fullmatch(value)):
+            super().check_actor(path, field, value)
+
+
 def validate_bundle(
     bundle_dir: str, now: Optional[datetime.datetime] = None
 ) -> Dict[str, Any]:
     """Check a bundle against OKF v0.3 with the specification's own
-    validator (kyo_mcp/vendor/okf_validate.py, from the OKF repository).
+    validator (kyo_mcp/vendor/okf_validate.py, from the OKF repository),
+    corrected for two of its bugs (_Checker).
 
-    Errors break conformance (§11.1): frontmatter that isn't a YAML mapping
+    Errors break conformance (§11.1): a file that isn't UTF-8, frontmatter that isn't a YAML mapping
     or repeats a key, frontmatter on an `index.md` below the root or on a
     `log.md`, and log date headings that aren't YYYY-MM-DD. Warnings are
     values that don't follow the other sections, such as a malformed
@@ -364,7 +424,7 @@ def validate_bundle(
     root = Path(bundle_dir).expanduser()
     if not root.is_dir():
         raise BundleError(f"{root} is not a directory")
-    checker = okf_validate.Checker(
+    checker = _Checker(
         root.resolve(), now or datetime.datetime.now(datetime.timezone.utc)
     )
     checker.run()
@@ -378,7 +438,10 @@ def validate_bundle(
                 "message": finding.message,
             }
         )
-    not_concepts = sum(f["code"] == "W120" for f in findings["warning"])
+    not_concepts = sum(f["code"] == "W120" for f in findings["warning"]) + sum(
+        f["code"] == NOT_UTF8 and Path(f["path"]).name not in RESERVED_FILENAMES
+        for f in findings["error"]
+    )
     concepts = sum(1 for _ in concept_files(root)) - not_concepts
     return {
         "conformant": not findings["error"],

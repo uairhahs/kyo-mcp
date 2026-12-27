@@ -39,11 +39,13 @@ Unknown keys are kept at every level and written back unchanged (§4.1).
 
 **Kyo's own keys** follow the `x-<producer>-<name>` convention of §4.1:
 
-| Key              | Holds                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `x-kyo-id`       | The node id, stable when the file moves. Without it, an id is derived from the path, so every device indexing the same bundle agrees on it. |
-| `x-kyo-links`    | Typed links: a list of `{rel, target}`, where `target` is a bundle path.                                                                    |
-| `x-kyo-ontology` | SKOS or Dublin Core annotations, exported as Turtle by `get_kyo_node`.                                                                      |
+| Key               | Holds                                                                                                                                                                                          |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `x-kyo-id`        | The node id, stable when the file moves. Without it, an id is derived from the path, so every device indexing the same bundle agrees on it.                                                    |
+| `x-kyo-links`     | Typed links: a list of `{rel, target}`, where `target` is a bundle path.                                                                                                                       |
+| `x-kyo-ontology`  | SKOS or Dublin Core annotations, exported as Turtle by `get_kyo_node`.                                                                                                                         |
+| `x-kyo-conflicts` | What a merge between devices couldn't settle: a list of `{field, kept, other, written}`, where `written` is the `by` and `at` of the version that wasn't kept, if known. Removed once settled. |
+| `x-kyo-revision`  | On a review in `verified`, not at the top level: a SHA-256 fingerprint of the text the reviewer saw.                                                                                           |
 
 Kyo 0.2 wrote these as `kyo_id`, `kyo_links` and `ontology`. Those names
 are still read, and a file moves to the new names when Kyo next writes it
@@ -61,6 +63,12 @@ or after `generated.at`. `get_node_trust_status` shows the current reviews
 and, separately, any earlier ones ("verified before the last change"). When
 the content changes, an earlier review no longer counts, because the
 reviewer never read the new text.
+
+Kyo's reviews also carry `x-kyo-revision`, a fingerprint of the type, title,
+description and body. If it doesn't match the current text, Kyo doesn't count
+the review, even if `generated.at` wasn't updated. Other consumers see only
+the dates, so they may still count it. A review without a fingerprint is
+judged by its date alone.
 
 `update_kyo_node` refreshes `generated.at` only for a content change (the
 title, description, type or body). A change to tags, status, resource,
@@ -137,7 +145,9 @@ attested.
 own validator, vendored unmodified in `pkg/kyo_mcp/vendor/`. Errors break
 conformance (§11.1); warnings and info carry the validator's codes, such as
 `W116` for a path field that resolves nowhere or `I204` for a review older
-than the last change.
+than the last change. Kyo corrects two of the validator's bugs around it: a
+file that isn't UTF-8 is reported as `K001` and doesn't stop the run, and an
+actor id may contain spaces (§7).
 
 `lint_catalogue` (`kyo-cli lint`) asks a different question: not whether
 the bundle follows the specification, but what in it needs a person's
@@ -172,7 +182,8 @@ whose trust tier v0.3 reads lower, and leaves adding `superseded_by` to you.
   the YAML layout and key order become Kyo's, and an absent `status` is
   written as `stable`. §4 asks producers not to re-serialize unchanged
   values; files Kyo doesn't change are left exactly as written.
-- **Concurrent edits** to one file from two devices are left to the sync
-  tool. A conflict copy is indexed as its own node, with a warning if it
+- **Concurrent edits** to one file from two devices are merged by Kyo's own
+  sync, which leaves what it can't settle in `x-kyo-conflicts`. With another
+  sync tool, they are left to that tool. A conflict copy is indexed as its own node, with a warning if it
   repeats an `x-kyo-id`.
 - **Typed relationships** stay a Kyo extension: v0.3 defers them (§12.2).

@@ -146,3 +146,31 @@ class TestUpgrade:
         assert "x-kyo-id: kyo-a" in (root / "a.md").read_text()
         (row,) = db.query_catalog()
         assert row["id"] == "kyo-a" and row["tags"] == ["x"]
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize(
+    "index",
+    [
+        b"---\ntitle: Caf\xe9\n---\n\n# Mine\n",
+        b"---\ntitle: [unclosed\n---\n\n# Mine\n",
+        b"---\n- a list\n---\n\n# Mine\n",
+    ],
+    ids=["not utf-8", "broken yaml", "not a mapping"],
+)
+def test_an_unreadable_root_index_stops_the_upgrade(tmp_path, index, write):
+    """It was taken for an empty one, and overwritten."""
+    concept = b"---\ntype: t\ntags: one\n---\nText.\n"  # would be upgraded
+    (tmp_path / "index.md").write_bytes(index)
+    (tmp_path / "a.md").write_bytes(concept)
+    with pytest.raises(ValueError, match="index.md can't be read"):
+        upgrade_bundle(str(tmp_path), write=write, title="New")
+    assert (tmp_path / "index.md").read_bytes() == index
+    assert (tmp_path / "a.md").read_bytes() == concept
+
+
+def test_a_root_index_without_frontmatter_keeps_its_text(tmp_path):
+    (tmp_path / "index.md").write_text("# Mine\n", encoding="utf-8")
+    upgrade_bundle(str(tmp_path), write=True)
+    text = (tmp_path / "index.md").read_text(encoding="utf-8")
+    assert "okf_version" in text and "# Mine" in text

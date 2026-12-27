@@ -199,6 +199,23 @@ def _split(file: Path) -> Tuple[Optional[Any], str]:
         return None, ""
 
 
+def _split_index(index: Path) -> Tuple[Dict[str, Any], str]:
+    """The root index.md's metadata and text; empty if there is no file. One
+    that can't be read is an error, not empty: it is about to be rewritten."""
+    if not index.exists():
+        return {}, ""
+    try:
+        meta, body = parse_frontmatter(index.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as e:
+        raise ValueError(f"{index} can't be read, so nothing was changed: {e}") from e
+    if meta is not None and not isinstance(meta, dict):
+        raise ValueError(
+            f"{index} can't be read, so nothing was changed: its frontmatter "
+            "is not a mapping"
+        )
+    return dict(meta or {}), body
+
+
 def upgrade_bundle(
     bundle_dir: str,
     write: bool = False,
@@ -208,10 +225,13 @@ def upgrade_bundle(
     """Upgrade a bundle to OKF v0.3 (see the module docstring). Without
     `write`, nothing is changed: the report says what would be. `title`
     and `description` are set on the root index.md (§8.1) only where it
-    has none. Files that don't parse are left alone."""
+    has none. Concepts and logs that don't parse are left alone; a root
+    index.md that doesn't is a ValueError, with nothing changed."""
     root = Path(bundle_dir).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"{root} is not a directory")
+    index = root / "index.md"
+    root_meta, body_of_index = _split_index(index)
     declared = declared_version(root)
     fallback = allows_root_fallback(declared)
     files: List[Dict[str, Any]] = []
@@ -244,9 +264,6 @@ def upgrade_bundle(
             files.append({"path": rel.as_posix(), "changes": ["frontmatter removed"]})
             writes.append((log, body.lstrip("\n")))
 
-    index = root / "index.md"
-    meta, body = _split(index) if index.exists() else (None, "")
-    root_meta = dict(meta) if isinstance(meta, dict) else {}
     index_changes = []
     if root_meta.get("okf_version") != OKF_VERSION:
         index_changes.append(
@@ -267,7 +284,7 @@ def upgrade_bundle(
         if not index.exists():
             index_changes.insert(0, "created")
         files.insert(0, {"path": "index.md", "changes": index_changes})
-        writes.insert(0, (index, render_document(new_meta, body)))
+        writes.insert(0, (index, render_document(new_meta, body_of_index)))
 
     if write:
         from kyo_mcp.store import write_file

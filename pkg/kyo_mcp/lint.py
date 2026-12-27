@@ -36,7 +36,7 @@ from kyo_mcp.okf_schema import (
 
 # Check name -> what it means, in the order the report lists them.
 CHECKS = {
-    "unreadable": "files that don't parse; their last indexed version is used",
+    "unreadable": "files that don't parse (a concept's last indexed version is used)",
     "conflicts": "two devices changed the same thing; x-kyo-conflicts has both",
     "broken_links": "links and path fields to concepts that don't exist",
     "superseded_by_unresolved": "superseded_by names no concept in the bundle",
@@ -116,6 +116,15 @@ def lint_catalogue(
         found["unreadable"].append(
             {"path": problem["path"], "detail": problem["message"]}
         )
+    # Refresh doesn't read the root index.md. Unreadable, it declares no
+    # okf_version, and exports leave its metadata out (§8.1).
+    try:
+        (store.bundle_dir(db_path) / "index.md").read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        found["unreadable"].append({"path": "index.md", "detail": str(e)})
+    except OSError:
+        pass  # it is optional
+
     found["not_concepts"] = [{"path": p} for p in report["not_concepts"]]
 
     for row in sorted(rows, key=lambda r: r.get("bundle_path") or r["id"]):
