@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="docs/SPEC.md"><img alt="OKF v0.3" src="https://img.shields.io/badge/OKF-v0.3-8a6d3b?style=flat-square"></a>
-  <a href="CHANGELOG.md"><img alt="Version 0.3.18" src="https://img.shields.io/badge/version-0.3.18-c9a24e?style=flat-square"></a>
+  <a href="CHANGELOG.md"><img alt="Version 0.3.19" src="https://img.shields.io/badge/version-0.3.19-c9a24e?style=flat-square"></a>
   <a href="https://www.python.org"><img alt="Python 3.13+" src="https://img.shields.io/badge/python-3.13%2B-5e574d?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
   <a href="#license"><img alt="License: MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-8a6d3b?style=flat-square"></a>
 </p>
@@ -380,7 +380,7 @@ tags:
 status: stable
 stale_after: "2027-06-01"
 generated:
-  by: kyo-mcp/0.3.18
+  by: kyo-mcp/0.3.19
   at: "2026-12-07T10:12:00Z"
 verified:
   - by: human:alice
@@ -442,6 +442,13 @@ of the text, or 40% if the memory system tools are on too. The prompts still
 work, and `kyo-cli` still does the rest. Clients that fetch tool descriptions
 on demand gain little from it.
 
+**Naming a node**
+
+Search and link answers name a node by its path in the bundle, such as
+`decision/use-postgres`, so a client that shows tool calls shows what an
+agent opened. Every tool and `kyo-cli` command that takes a node accepts its
+path or its `kyo-` id. The path changes when the file moves; the id doesn't.
+
 **Catalogue**
 
 Use `get_project_briefing` or `kyo-cli briefing PROJECT` for an exact
@@ -450,17 +457,17 @@ omitted count. Set `include_global` to include global guidance and user
 preferences. The existing project briefing prompt also supports full-text
 lookup when a tag has no matches.
 
-| Tool                   | What it does                                                                                                                                                   |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_kyo_node`      | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                              |
-| `get_kyo_node`         | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                           |
-| `update_kyo_node`      | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated` |
-| `move_kyo_node`        | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                   |
-| `delete_kyo_node`      | Delete a node, its links and its synced memories                                                                                                               |
-| `search_knowledge`     | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only`                                               |
-| `get_project_briefing` | Current guidance for an exact project tag, within a character budget                                                                                           |
-| `catalogue_stats`      | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags                                                       |
-| `refresh_okf_bundle`   | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                    |
+| Tool                   | What it does                                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_kyo_node`      | Create a node: type, title, description, tags, body, sources, `stale_after`, `superseded_by`, `ontology`, `links`                                                     |
+| `get_kyo_node`         | The node's file as stored, only some `sections` of it, or Turtle RDF                                                                                                  |
+| `update_kyo_node`      | Change fields (including `sources` and `ontology`); `""`/`[]`/`{}` clears. `old_text`/`new_text` changes part of the body. Content changes refresh `generated`        |
+| `move_kyo_node`        | Move a node's file (by default to `<type>/<title>`) and rewrite every link and path field that pointed at it                                                          |
+| `delete_kyo_node`      | Delete a node, its links and its synced memories                                                                                                                      |
+| `search_knowledge`     | Ranked full-text search with descriptions, snippets, filters (`tags`, `status`, trust, stale) and `current_only`. Much weaker matches are listed by ID and title only |
+| `get_project_briefing` | Current guidance for an exact project tag, within a character budget                                                                                                  |
+| `catalogue_stats`      | Overview of the catalogue: concept and link counts, types, statuses, trust tiers, freshness and top tags                                                              |
+| `refresh_okf_bundle`   | Re-read the files and report edits, removals, parse errors and non-concepts                                                                                           |
 
 **Graph**
 
