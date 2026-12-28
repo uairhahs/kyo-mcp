@@ -1570,7 +1570,10 @@ async def _run_command(args: argparse.Namespace) -> int:
         ):
             store.refresh()
         for argument in ("node_id", "concept_id", "source_id", "target_id"):
-            if isinstance(name := getattr(args, argument, None), str):
+            name = getattr(args, argument, None)
+            # History recovers notes when the index may be missing or
+            # damaged, so an id there doesn't open it.
+            if isinstance(name, str) and (args.func is not cmd_history or "/" in name):
                 setattr(args, argument, resolve_name(name))
         result = args.func(args)
         if inspect.isawaitable(result):

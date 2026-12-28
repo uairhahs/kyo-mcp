@@ -726,6 +726,15 @@ class TestNodesByPath:
         assert await run(["get_concept", name]) == 0
         assert "Use Postgres" in capsys.readouterr().out
 
+    async def test_history_by_id_leaves_the_index_alone(self, capsys):
+        from kyo_mcp import cli
+
+        argv = ["history", "show", "kyo-x", "--at", "HEAD"]
+        with patch.object(cli, "resolve_name", side_effect=AssertionError) as lookup:
+            assert await cli.run(argv) == 1
+        assert not lookup.called
+        assert "No history" in capsys.readouterr().err
+
 
 class TestMoveKyoNode:
     @pytest.mark.asyncio
