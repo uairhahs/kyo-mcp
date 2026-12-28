@@ -17,6 +17,7 @@ NetworkX view on demand.
 
 import asyncio
 import functools
+import inspect
 import ipaddress
 import itertools
 import logging
@@ -49,6 +50,7 @@ from kyo_mcp.database import (
     get_links,
     get_pending_deletion,
     query_catalog,
+    resolve_name,
 )
 from kyo_mcp.graph import build_graph, neighborhood
 from kyo_mcp.lint import AGENT_FIXABLE, CHECKS
@@ -123,12 +125,43 @@ def _annotations(
     )
 
 
+def _name(node_id: str) -> str:
+    """What to call a node in an answer: its path, which says what it is
+    about. Agents pass on what they are given, and people see it in the tool
+    calls, where a bare id tells them nothing. The id if it has no path."""
+    node = get_concept_by_id(node_id)
+    return (node or {}).get("bundle_path") or node_id
+
+
+_NODE_ARGUMENTS = ("node_id", "source_id", "target_id")
+
+
+def _takes_paths(fn):
+    """Let a tool's node arguments be paths. They become ids before the tool
+    runs, so a file moved meanwhile can't change which node it acts on."""
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    async def resolved(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        given = {n: bound.arguments[n] for n in _NODE_ARGUMENTS if n in bound.arguments}
+        if not all(get_concept_by_id(name) for name in given.values()):
+            await _blocking(store.refresh)
+            for argument, name in given.items():
+                bound.arguments[argument] = resolve_name(name)
+        return await fn(*bound.args, **bound.kwargs)
+
+    return resolved
+
+
 def kyo_tool(title: str, **hints: bool):
     """Register an MCP tool that first refreshes the index from the bundle,
     so every tool sees the files as they are now. `title` and the hints
     become the tool's annotations (see _annotations)."""
 
     def register(fn):
+        fn = _takes_paths(fn)
+
         @functools.wraps(fn)
         async def refreshed(*args, **kwargs):
             await _blocking(store.refresh)
@@ -161,7 +194,7 @@ def _replacement_path(node_id: str, replacement_id: str) -> str:
     path from the bundle root."""
     if replacement_id == node_id:
         raise ToolError("A node can't supersede itself.")
-    replacement = _require_node(replacement_id)
+    replacement = _require_node(resolve_name(replacement_id))
     return f"/{replacement['bundle_path']}.md"
 
 
@@ -286,7 +319,10 @@ async def create_kyo_node(
             store.refresh()
             try:
                 entries = store.link_entries(
-                    [(link.target_id, link.relation_type) for link in wanted]
+                    [
+                        (resolve_name(link.target_id), link.relation_type)
+                        for link in wanted
+                    ]
                 )
             except KeyError as e:
                 raise ToolError(f"{e.args[0]}. Nothing was created.") from e
@@ -341,7 +377,7 @@ def _close_note(node_id: str) -> str:
     return (
         "\nClose existing nodes, not linked to it. Link those it relates to. If "
         "one already covers this, update that one and retire this one:\n"
-        + "\n".join(f"- {c['id']} ({one_line(c['title'])})" for c in close)
+        + "\n".join(f"- {_name(c['id'])} ({one_line(c['title'])})" for c in close)
     )
 
 
@@ -360,7 +396,7 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
     lines = [
         f"**{node.get('title') or node['id']}** ({node['type']}, {status})",
         f"Revision: {node['file_stamp']['sha256']}",
-        f"ID: `{node['id']}` | Trust: {_tier(node)} | "
+        f"ID: `{node.get('bundle_path') or node['id']}` | Trust: {_tier(node)} | "
         f"Changed: {(node.get('generated') or {}).get('at') or 'unknown'}",
     ]
     if freshness(node.get("stale_after")) != "fresh":
@@ -384,7 +420,9 @@ async def get_kyo_node(
     sections: Optional[List[str]] = None,
 ) -> str:
     """Get a node as its OKF concept file, exactly as stored (followed by a
-    summary of its links), or as Turtle RDF.
+    summary of its links), or as Turtle RDF. `node_id`, here and in every
+    tool, is the ID that search shows (`decision/use-postgres`) or a `kyo-`
+    id. Prefer the first: the user can read it.
 
     For a large node, `sections` reads only the parts under those headings
     (subsections included), with the node's description, state and intro, and
@@ -417,7 +455,8 @@ async def get_kyo_node(
     if links:
         output += "\n## Links\n\n"
         for link in links:
-            output += f"- {link['source_id']} -[{link['relation_type']}]-> {link['target_id']}\n"
+            source, target = _name(link["source_id"]), _name(link["target_id"])
+            output += f"- {source} -[{link['relation_type']}]-> {target}\n"
     return output
 
 
@@ -425,6 +464,7 @@ async def get_kyo_node(
     title="Update a node",
     annotations=_annotations("Update a node", destructive=True, idempotent=True),
 )
+@_takes_paths
 async def update_kyo_node(
     node_id: str,
     title: Optional[str] = None,
@@ -561,6 +601,7 @@ async def update_kyo_node(
     title="Move a node's file",
     annotations=_annotations("Move a node's file", destructive=True, idempotent=True),
 )
+@_takes_paths
 async def move_kyo_node(node_id: str, new_path: Optional[str] = None) -> str:
     """Move a node's file within the bundle, and rewrite every link and path
     field that pointed at the old path so it reaches the new one.
@@ -641,6 +682,7 @@ async def delete_kyo_node(node_id: str, local_only: bool = False) -> str:
     title="Link two nodes",
     annotations=_annotations("Link two nodes", idempotent=True),
 )
+@_takes_paths
 async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> str:
     """Connect two knowledge nodes (create a directed edge), e.g. with
     relation_type 'references' or 'derives_from'."""
@@ -657,6 +699,7 @@ async def link_kyo_nodes(source_id: str, target_id: str, relation_type: str) -> 
     title="Unlink two nodes",
     annotations=_annotations("Unlink two nodes", destructive=True, idempotent=True),
 )
+@_takes_paths
 async def unlink_kyo_nodes(
     source_id: str, target_id: str, relation_type: Optional[str] = None
 ) -> str:
@@ -697,7 +740,9 @@ async def get_node_links(
             concept = get_concept_by_id(other)
             titles[other] = concept["title"] if concept else "?"
         arrow = "->" if link["source_id"] == node_id else "<-"
-        lines.append(f"{arrow} [{link['relation_type']}] {other} ({titles[other]})")
+        lines.append(
+            f"{arrow} [{link['relation_type']}] {_name(other)} ({titles[other]})"
+        )
     return f"Links for {node_id} ({len(lines)}):\n" + "\n".join(lines)
 
 
@@ -714,7 +759,7 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
     except nx.NetworkXNoPath:
         return f"No path from {source_id} to {target_id}."
 
-    steps = [f"{path[0]} ({graph.nodes[path[0]]['title']})"]
+    steps = [f"{_name(path[0])} ({graph.nodes[path[0]]['title']})"]
     for a, b in itertools.pairwise(path):
         # With directed=False a step may follow a link backwards: draw the
         # arrow the way the link actually points.
@@ -722,7 +767,7 @@ async def find_path(source_id: str, target_id: str, directed: bool = True) -> st
         edges = forward or graph.get_edge_data(b, a) or {}
         relation = next(iter(edges.values()), {}).get("type", "?")
         arrow = f"-[{relation}]->" if forward else f"<-[{relation}]-"
-        steps.append(f"  {arrow} {b} ({graph.nodes[b]['title']})")
+        steps.append(f"  {arrow} {_name(b)} ({graph.nodes[b]['title']})")
     return "\n".join(steps)
 
 
@@ -759,7 +804,9 @@ async def get_neighborhood(
             if entry["direction"] == "out"
             else f"<-[{entry['relation']}]-"
         )
-        lines.append(f"  {entry['via']} {arrow} {entry['id']} ({entry['title']})")
+        lines.append(
+            f"  {_name(entry['via'])} {arrow} {_name(entry['id'])} ({entry['title']})"
+        )
     return "\n".join(lines)
 
 
@@ -791,7 +838,7 @@ def _why(row: Dict[str, Any]) -> str:
         parts.append(f"not found: {' '.join(explained['unmatched'])}")
     if old := row.get("replaces"):
         parts.append(
-            f"matched as **{old['title']}** (`{old['id']}`), which it replaces"
+            f"matched as **{old['title']}** (`{_name(old['id'])}`), which it replaces"
         )
     return "; ".join(parts)
 
@@ -814,8 +861,9 @@ async def search_knowledge(
     ranked by weighted BM25 relevance (title > description > tags > body).
     Nodes matching every word (as a prefix) come first. If there are only a
     few, or none, the closest nodes matching some of the words follow, marked
-    "partial match". Deprecated nodes come last in each group. An empty
-    search_term lists the most recently updated nodes matching the filters.
+    "partial match"; much weaker ones are listed last by ID and title only.
+    Deprecated nodes come last in each group. An empty search_term lists the most recently updated nodes
+    matching the filters.
     `query` is another name for `search_term`; `search_term` wins if both
     are given.
 
@@ -868,6 +916,7 @@ async def search_knowledge(
                 final = {
                     **final,
                     "partial_match": row["partial_match"],
+                    "_score": row["_score"],
                     "replaces": {"id": row["id"], "title": row["title"]},
                 }
             if _is_current(final) and all(final["id"] != r["id"] for r in current):
@@ -893,7 +942,12 @@ async def search_knowledge(
         f'Found {len(matches) - partial} result(s) for: "{search_term}"{note}; '
         f"showing {len(results)}\n---\n"
     )
+    # Weak matches are rarely what was wanted, so they cost a line, not an
+    # entry. An agent can still open one without searching again.
+    weak = [] if explain else [r for r in results if r.get("weak_match")]
     for r in results:
+        if r in weak:
+            continue
         # Most nodes are unverified, so only a review is worth a badge.
         tier = _tier(r)
         badge = f"[{tier}] " if tier != "Unverified" else ""
@@ -909,7 +963,7 @@ async def search_knowledge(
         output += (
             f"{badge}{stale}**{r['title']}** ({r['type']}, {row_status})"
             f"{' [partial match]' if r['partial_match'] else ''}\n"
-            f"ID: `{r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
+            f"ID: `{r.get('bundle_path') or r['id']}`\nTags: {', '.join(r.get('tags', []))}\n"
         )
         description = _preview_description(r.get("description"))
         if description:
@@ -927,6 +981,11 @@ async def search_knowledge(
             output += f"Why: {_why(r)}\n"
         output += "\n"
 
+    if weak:
+        output += "Weaker partial matches:\n"
+        for r in weak:
+            old = " (deprecated)" if r.get("status") == "deprecated" else ""
+            output += f"- `{r.get('bundle_path') or r['id']}` {r['title']}{old}\n"
     return output
 
 
@@ -987,7 +1046,7 @@ async def _confirm_review(
     node fails without prompting and an externally added file shows its real
     title; returns None if the client can't elicit."""
     await _blocking(store.refresh)
-    node = _require_node(node_id)
+    node = _require_node(resolve_name(node_id))
     if not _can_elicit(ctx):
         return None
     revision = node["revision"]
@@ -1634,7 +1693,7 @@ async def review_queue(count: int = 5) -> str:
             else "never reviewed"
         )
         lines.append(
-            f"- {entry['id']} ({entry['type']}, {why}, {entry['inbound']} link(s) "
+            f"- {_name(entry['id'])} ({entry['type']}, {why}, {entry['inbound']} link(s) "
             f"in): {entry['title']}. {one_line(entry['description'])}"
         )
     return (

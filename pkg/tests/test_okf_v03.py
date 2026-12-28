@@ -207,16 +207,19 @@ class TestSupersededBy:
         assert row["superseded_by"] == f"/{db.get_concept_by_id(new)['bundle_path']}.md"
         assert (new, "superseded_by") in links_of(old)
 
+        old_path, new_path = (
+            db.get_concept_by_id(n)["bundle_path"] for n in (old, new)
+        )
         everything = await search_knowledge("legacy")
-        assert old in everything and "superseded by" in everything
+        assert f"`{old_path}`" in everything and "superseded by" in everything
         current = await search_knowledge("legacy", current_only=True)
-        assert new in current and old not in current
+        assert f"`{new_path}`" in current and f"ID: `{old_path}`" not in current
         assert "replaced by their successors" in current
         assert "superseded by" in await get_node_trust_status(old)
 
         await update_kyo_node(old, superseded_by="")
         assert db.get_concept_by_id(old)["superseded_by"] is None
-        assert old not in await search_knowledge("legacy", current_only=True)
+        assert old_path not in await search_knowledge("legacy", current_only=True)
 
     @pytest.mark.asyncio
     async def test_bad_replacements_are_refused(self):

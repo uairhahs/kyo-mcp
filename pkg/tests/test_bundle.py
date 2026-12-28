@@ -546,7 +546,7 @@ class TestInterfaces:
         row = db.find_concept_by_bundle_path("tables/events_")
         path = store.concept_file("tables/events_")
         path.write_text(path.read_text().replace("# ", "# platypus ", 1))
-        assert row["id"] in await search_knowledge("platypus")
+        assert row["bundle_path"] in await search_knowledge("platypus")
         assert "platypus" in await get_kyo_node(row["id"])
         assert "Bundle:" in await refresh_okf_bundle()
 

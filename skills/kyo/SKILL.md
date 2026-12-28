@@ -53,7 +53,8 @@ trust_tier=None, stale_only=False)` (`query` also works in place of
 `search_term`) ranks by weighted relevance (title,
 description, tags, then body). Concepts matching every word come first; when
 there are few, close ones matching some words follow, marked as partial
-matches, so plain language works. Results show each
+matches, so plain language works. Much weaker ones are listed last by ID and
+title only; open one if its title fits. Other results show each
 concept's description and, when the query matched in the body, a highlighted
 match snippet; keep `limit` small (5 to 10) to keep context tight. Pass
 `current_only=True` when you want what is true now: deprecated concepts are
@@ -61,7 +62,9 @@ replaced by their successors. Pass `tags=[...]` (with or without a
 `search_term`) to narrow by exact tags, and use `mcp__kyo__catalogue_stats()`
 to see what types and tags are in use.
 
-Then read what matters with `mcp__kyo__get_kyo_node(node_id)`. For a large
+Then read what matters with `mcp__kyo__get_kyo_node(node_id)`. Every tool takes
+the ID that search shows, such as `decision/use-postgres`, or a `kyo-` id. Pass
+the first: the user sees it in the tool call and can tell what you opened. For a large
 concept, search shows its size and the sections that matched: read just those
 with `sections=["Root cause"]`. Follow
 `mcp__kyo__get_node_links(node_id)` to related concepts (or

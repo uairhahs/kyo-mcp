@@ -49,7 +49,7 @@ async def test_explain_says_which_old_name_led_to_the_successor(capsys):
     assert row["id"] == "new" and row["replaces"] == {"id": "old", "title": "Gitea"}
     assert row["explain"]["fields"] == {"title": ["gitea"]}
     text = await search_knowledge("gitea", current_only=True, explain=True)
-    assert "matched as **Gitea** (`old`), which it replaces" in text
+    assert "matched as **Gitea** (`concept/gitea`), which it replaces" in text
     (plain,) = await search(capsys, "gitea", "--current-only")
     assert "replaces" not in plain and "explain" not in plain
 
