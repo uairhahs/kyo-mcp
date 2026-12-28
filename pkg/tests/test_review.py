@@ -124,8 +124,8 @@ async def test_review_queue_prompt():
     result = await mcp.get_prompt("review_queue", {"count": 1})
     text = result.messages[0].content.text
     assert "2 current concept(s) wait for a review; these 1 come first" in text
-    assert "kyo-rule (feedback, never reviewed, 0 link(s) in): A rule" in text
-    assert "kyo-note" not in text
+    assert "feedback/a-rule (feedback, never reviewed, 0 link(s) in): A rule" in text
+    assert "A note" not in text
     assert "verify_kyo_node" in text and "kyo-cli verify_concept" in text
 
 

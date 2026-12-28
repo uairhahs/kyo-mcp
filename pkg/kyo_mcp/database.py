@@ -1305,6 +1305,17 @@ def find_concept_by_bundle_path(
     return _deserialize_concept(row) if row else None
 
 
+def resolve_name(name: str, db_path: Optional[Path] = None) -> str:
+    """The id of the concept a person or agent named: by its id, or by its
+    path from the bundle root, with or without a leading `/` and `.md`. A
+    name nothing has comes back as it is, for the caller to report."""
+    if get_concept_by_id(name, db_path):
+        return name
+    path = name.strip().lstrip("/").removesuffix(".md")
+    found = find_concept_by_bundle_path(path, db_path) if path else None
+    return found["id"] if found else name
+
+
 def delete_outgoing_links(source_id: str, db_path: Optional[Path] = None) -> int:
     """Delete every link whose source is `source_id`. Returns how many."""
     conn = get_connection(db_path)

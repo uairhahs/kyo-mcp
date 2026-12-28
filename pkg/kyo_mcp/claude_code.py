@@ -456,8 +456,9 @@ def _format_concept_line(row: Dict[str, Any]) -> str:
         badges.append("[Stale]")
     prefix = (" ".join(badges) + " ") if badges else ""
     summary = row.get("description") or ""
-    return f"- {prefix}{row.get('title')} ({row.get('type')}, `{row['id']}`)" + (
-        f": {summary}" if summary else ""
+    return (
+        f"- {prefix}{row.get('title')} ({row.get('type')}, `{row.get('bundle_path') or row['id']}`)"
+        + (f": {summary}" if summary else "")
     )
 
 

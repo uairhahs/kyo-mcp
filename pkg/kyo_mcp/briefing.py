@@ -38,7 +38,9 @@ def briefing(project: str, budget: int = 4000, include_global: bool = False) -> 
         label += ", stale" if stale else ""
         title = node.get("title") or node["id"]
         summary = node.get("description") or ""
-        line = " ".join(f"{node['id']} ({label}) {title} {summary}".split())
+        line = " ".join(
+            f"{node.get('bundle_path') or node['id']} ({label}) {title} {summary}".split()
+        )
         if node["id"] not in entries or key < entries[node["id"]][0]:
             entries[node["id"]] = (key, line)
     selected = []

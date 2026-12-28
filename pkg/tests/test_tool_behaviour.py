@@ -267,7 +267,9 @@ class TestPartialMatches:
         term = "widget calibration torque"
         out = await search_knowledge(search_term=term)
         assert "**Calibration steps**" in out
-        assert out.endswith(f"Weaker partial matches:\n- `{shopping['id']}` Shopping\n")
+        assert out.endswith(
+            f"Weaker partial matches:\n- `{shopping['bundle_path']}` Shopping\n"
+        )
         assert "Weekly" not in out
         assert "Weekly" in await search_knowledge(search_term=term, explain=True)
         # On its own it is the best match there is, so it is shown in full.

@@ -62,7 +62,9 @@ replaced by their successors. Pass `tags=[...]` (with or without a
 `search_term`) to narrow by exact tags, and use `mcp__kyo__catalogue_stats()`
 to see what types and tags are in use.
 
-Then read what matters with `mcp__kyo__get_kyo_node(node_id)`. For a large
+Then read what matters with `mcp__kyo__get_kyo_node(node_id)`. Every tool takes
+the ID that search shows, such as `decision/use-postgres`, or a `kyo-` id. Pass
+the first: the user sees it in the tool call and can tell what you opened. For a large
 concept, search shows its size and the sections that matched: read just those
 with `sections=["Root cause"]`. Follow
 `mcp__kyo__get_node_links(node_id)` to related concepts (or
