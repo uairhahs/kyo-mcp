@@ -692,6 +692,8 @@ class TestNodesByPath:
         a, b = await make_node("Use Postgres"), await make_node("Data store")
         for name in ("concept/use-postgres", "/concept/use-postgres.md", a):
             assert "title: Use Postgres" in await get_kyo_node(name)
+        parts = await get_kyo_node(a, sections=[])
+        assert "ID: `concept/use-postgres`" in parts and a not in parts
         assert a in await update_kyo_node("concept/use-postgres", tags=["db"])
         await link_kyo_nodes("concept/use-postgres", "concept/data-store", "references")
         assert "Data store" in await get_node_links(a, direction="out")

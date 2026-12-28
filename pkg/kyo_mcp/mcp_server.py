@@ -396,7 +396,7 @@ def _partial_node(node: Dict[str, Any], wanted: List[str]) -> str:
     lines = [
         f"**{node.get('title') or node['id']}** ({node['type']}, {status})",
         f"Revision: {node['file_stamp']['sha256']}",
-        f"ID: `{node['id']}` | Trust: {_tier(node)} | "
+        f"ID: `{node.get('bundle_path') or node['id']}` | Trust: {_tier(node)} | "
         f"Changed: {(node.get('generated') or {}).get('at') or 'unknown'}",
     ]
     if freshness(node.get("stale_after")) != "fresh":
