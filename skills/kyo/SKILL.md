@@ -53,7 +53,8 @@ trust_tier=None, stale_only=False)` (`query` also works in place of
 `search_term`) ranks by weighted relevance (title,
 description, tags, then body). Concepts matching every word come first; when
 there are few, close ones matching some words follow, marked as partial
-matches, so plain language works. Results show each
+matches, so plain language works. Much weaker ones are listed last by ID and
+title only; open one if its title fits. Other results show each
 concept's description and, when the query matched in the body, a highlighted
 match snippet; keep `limit` small (5 to 10) to keep context tight. Pass
 `current_only=True` when you want what is true now: deprecated concepts are

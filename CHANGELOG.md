@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `search_knowledge` lists partial matches that score under half of the best
+  match by ID and title only, so an answer takes fewer tokens. `explain` still
+  shows them in full, and `search_concepts` marks them `weak_match`.
+
 ## 0.3.18 (2026-12-27)
 
 ### Fixed

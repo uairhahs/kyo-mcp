@@ -814,8 +814,9 @@ async def search_knowledge(
     ranked by weighted BM25 relevance (title > description > tags > body).
     Nodes matching every word (as a prefix) come first. If there are only a
     few, or none, the closest nodes matching some of the words follow, marked
-    "partial match". Deprecated nodes come last in each group. An empty
-    search_term lists the most recently updated nodes matching the filters.
+    "partial match"; much weaker ones are listed last by ID and title only.
+    Deprecated nodes come last in each group. An empty search_term lists the most recently updated nodes
+    matching the filters.
     `query` is another name for `search_term`; `search_term` wins if both
     are given.
 
@@ -868,6 +869,7 @@ async def search_knowledge(
                 final = {
                     **final,
                     "partial_match": row["partial_match"],
+                    "_score": row["_score"],
                     "replaces": {"id": row["id"], "title": row["title"]},
                 }
             if _is_current(final) and all(final["id"] != r["id"] for r in current):
@@ -893,7 +895,12 @@ async def search_knowledge(
         f'Found {len(matches) - partial} result(s) for: "{search_term}"{note}; '
         f"showing {len(results)}\n---\n"
     )
+    # Weak matches are rarely what was wanted, so they cost a line, not an
+    # entry. An agent can still open one without searching again.
+    weak = [] if explain else [r for r in results if r.get("weak_match")]
     for r in results:
+        if r in weak:
+            continue
         # Most nodes are unverified, so only a review is worth a badge.
         tier = _tier(r)
         badge = f"[{tier}] " if tier != "Unverified" else ""
@@ -927,6 +934,11 @@ async def search_knowledge(
             output += f"Why: {_why(r)}\n"
         output += "\n"
 
+    if weak:
+        output += "Weaker partial matches:\n"
+        for r in weak:
+            old = " (deprecated)" if r.get("status") == "deprecated" else ""
+            output += f"- `{r['id']}` {r['title']}{old}\n"
     return output
 
 

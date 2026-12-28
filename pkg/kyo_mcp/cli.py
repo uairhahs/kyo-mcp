@@ -133,6 +133,7 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
                 final = {
                     **final,
                     "partial_match": row["partial_match"],
+                    "_score": row["_score"],
                     **({"replaces": old} if old else {}),
                 }
             if is_current_status(final.get("status")) and all(
