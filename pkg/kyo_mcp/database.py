@@ -714,9 +714,10 @@ def query_catalog(
     large `body_text` columns from SQLite.
 
     With `include_partial`, concepts matching only some of the terms follow
-    those matching all of them, and every dict carries `partial_match`. A
-    caller that filters the rows further needs this: filtering can remove
-    every full match. first_matches then picks what to show."""
+    those matching all of them, and every dict carries `partial_match` and
+    `_score` (its relevance, higher is better). A caller that filters the
+    rows further needs this: filtering can remove every full match.
+    first_matches then picks what to show, and drops `_score`."""
     connection = get_connection(db_path)
     terms = _fts_terms(search_term) if search_term else []
     required_tags = [t for t in dict.fromkeys(tags or []) if t]
@@ -734,7 +735,9 @@ def query_catalog(
                 else ""
             )
             sql = (
-                f"SELECT {select_cols}{snippet_col} FROM knowledge_fts f "
+                f"SELECT {select_cols}{snippet_col}, "
+                f"-bm25(knowledge_fts, {_FTS_BM25_WEIGHTS}) AS _score "
+                "FROM knowledge_fts f "
                 "JOIN knowledge_concepts c ON c.rowid = f.rowid "
                 "WHERE knowledge_fts MATCH ?"
             )
@@ -775,6 +778,7 @@ def query_catalog(
     results: List[Dict[str, Any]] = []
     for row in rows:
         item = _deserialize_concept(row)
+        score = item.pop("_score", None)
         if include_snippets:
             raw_snippet = item.pop("_match_snippet", None)
             item["match_snippet"] = _format_snippet(raw_snippet)
@@ -785,6 +789,7 @@ def query_catalog(
                 item["match_sections"] = _matching_sections(marked)
         if include_partial:
             item["partial_match"] = bool(terms) and item["id"] not in full_ids
+            item["_score"] = score
         results.append(item)
     return results
 
@@ -793,6 +798,10 @@ def query_catalog(
 # up to this many: enough to show a better match that lacks one word,
 # without padding every search to its limit.
 _PARTIAL_FILL = 5
+# A partial match scoring under this share of the best match is marked weak.
+# How well a share fits depends on the notes, so a weak match is shown in
+# brief, never hidden.
+_PARTIAL_SHARE = 0.5
 
 
 def first_matches(
@@ -800,13 +809,23 @@ def first_matches(
 ) -> List[Dict[str, Any]]:
     """The rows of query_catalog(include_partial=True) to show: full matches
     up to `limit`, then partial ones while there are fewer than
-    _PARTIAL_FILL. With no full match, partial ones up to `limit`."""
+    _PARTIAL_FILL. With no full match, partial ones up to `limit`. Partial
+    ones far weaker than the best match (_PARTIAL_SHARE) carry `weak_match`;
+    a deprecated concept doesn't set that bar for current ones."""
+    current = [r for r in rows if r.get("status") != "deprecated"]
+    best = max((r.get("_score") or 0.0 for r in current or rows), default=0.0)
     full = [r for r in rows if not r.get("partial_match")]
-    if not full:
-        return rows[:limit]
     partial = [r for r in rows if r.get("partial_match")]
-    room = max(0, _PARTIAL_FILL - len(full))
-    return (full + partial[:room])[:limit]
+    if full:
+        partial = partial[: max(0, _PARTIAL_FILL - len(full))]
+    shown = []
+    for row in (full + partial)[:limit]:
+        row = dict(row)
+        score = row.pop("_score", None) or 0.0
+        if row.get("partial_match") and score < best * _PARTIAL_SHARE:
+            row["weak_match"] = True
+        shown.append(row)
+    return shown
 
 
 # How close a note must be to be worth naming: its score for another note's
@@ -1284,6 +1303,17 @@ def find_concept_by_bundle_path(
         .fetchone()
     )
     return _deserialize_concept(row) if row else None
+
+
+def resolve_name(name: str, db_path: Optional[Path] = None) -> str:
+    """The id of the concept a person or agent named: by its id, or by its
+    path from the bundle root, with or without a leading `/` and `.md`. A
+    name nothing has comes back as it is, for the caller to report."""
+    if get_concept_by_id(name, db_path):
+        return name
+    path = name.strip().lstrip("/").removesuffix(".md")
+    found = find_concept_by_bundle_path(path, db_path) if path else None
+    return found["id"] if found else name
 
 
 def delete_outgoing_links(source_id: str, db_path: Optional[Path] = None) -> int:

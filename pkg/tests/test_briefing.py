@@ -33,6 +33,6 @@ def test_briefing_follows_replacements_once():
     add("new")
     add("past", status="deprecated", superseded_by="/concept/new.md")
     assert briefing("alpha-app").splitlines() == [
-        "new (concept) new",
+        "concept/new (concept) new",
         "Omitted: 0",
     ]

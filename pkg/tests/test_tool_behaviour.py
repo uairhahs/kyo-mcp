@@ -13,7 +13,7 @@ from kyo_mcp import store
 from kyo_mcp.bridge import BridgeLayer
 from kyo_mcp.bundle_format import is_valid_kyo_id
 from kyo_mcp.cli import run as cli_run
-from kyo_mcp.database import get_concept_by_id, query_catalog
+from kyo_mcp.database import first_matches, get_concept_by_id, query_catalog
 from kyo_mcp.mcp_server import (
     create_kyo_node,
     find_path,
@@ -210,6 +210,11 @@ async def test_sync_all_tool_reports_orphans_on_verify(ids, line):
 class TestPartialMatches:
     """Concepts matching only some of the words, next to full matches."""
 
+    @pytest.fixture
+    def keep_weak(self, monkeypatch):
+        """Show weak partial matches in full, for tests of the other rules."""
+        monkeypatch.setattr("kyo_mcp.database._PARTIAL_SHARE", 0.0)
+
     async def _nodes(self):
         await create_kyo_node(
             title="Shopping list", description="widget, tea, calibration weights"
@@ -218,7 +223,7 @@ class TestPartialMatches:
             title="Calibration guide", description="How to do it", tags=["guide"]
         )
 
-    async def test_follow_a_full_match(self):
+    async def test_follow_a_full_match(self, keep_weak):
         await self._nodes()
         out = await search_knowledge(search_term="widget calibration")
         assert "Found 1 result(s)" in out and "and 1 matching only some" in out
@@ -248,7 +253,45 @@ class TestPartialMatches:
         out = await search_knowledge(search_term="widget calibration", limit=2)
         assert "showing 2" in out
 
-    async def test_a_successor_keeps_the_mark(self):
+    async def test_much_weaker_ones_are_listed_by_title(self):
+        await create_kyo_node(title="Widget calibration", description="x")
+        await create_kyo_node(title="Calibration steps", description="x")
+        await create_kyo_node(
+            title="Shopping",
+            description="Weekly",
+            body="Bread, a widget. " + "Milk. " * 200,
+        )
+        for i in range(12):
+            await create_kyo_node(title=f"Note {i}", description="Other things")
+        (shopping,) = query_catalog(search_term="bread")
+        term = "widget calibration torque"
+        out = await search_knowledge(search_term=term)
+        assert "**Calibration steps**" in out
+        assert out.endswith(
+            f"Weaker partial matches:\n- `{shopping['bundle_path']}` Shopping\n"
+        )
+        assert "Weekly" not in out
+        assert "Weekly" in await search_knowledge(search_term=term, explain=True)
+        # On its own it is the best match there is, so it is shown in full.
+        out = await search_knowledge(search_term="bread torque")
+        assert "**Shopping**" in out and "Weaker" not in out
+
+    async def test_a_deprecated_node_does_not_set_the_bar(self):
+        def row(node_id, status, score):
+            return {
+                "id": node_id,
+                "status": status,
+                "partial_match": True,
+                "_score": score,
+            }
+
+        rows = [row("a", "stable", 2.0), row("b", "stable", 0.9)]
+        rows.append(row("c", "deprecated", 9.0))
+        shown = first_matches(rows)
+        assert [r["id"] for r in shown if r.get("weak_match")] == ["b"]
+        assert len(shown) == 3 and all("_score" not in r for r in shown)
+
+    async def test_a_successor_keeps_the_mark(self, keep_weak):
         await self._nodes()
         (guide,) = query_catalog(tags=["guide"])
         await create_kyo_node(title="New manual", description="Replaces it")

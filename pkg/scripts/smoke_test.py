@@ -232,8 +232,12 @@ async def agent_session(env: Dict[str, str]) -> None:
                     },
                 )
             )
+            # Answers name a node by its path, which the tools take too.
+            owner = "concept/smoke-refund-policy-owner"
             node = text_of(await call("get_kyo_node", {"node_id": first}))
-            check("45 days" in node and second in node, node)
+            check("45 days" in node and f"-> {owner}" in node, node)
+            read = text_of(await call("get_kyo_node", {"node_id": owner}))
+            check(second in read, read)
             step("create, update, link and read nodes")
 
             text_of(await call("sync_to_hindsight", {"node_id": first}))
@@ -247,11 +251,12 @@ async def agent_session(env: Dict[str, str]) -> None:
             check("Smoke refund window" in recalled, recalled)
             step("sync a node to Hindsight, check it, recall it")
 
+            find_owner = {"search_term": "policy owner"}
+            found = text_of(await call("search_knowledge", find_owner))
+            check(owner in found, found)
             text_of(await call("delete_kyo_node", {"node_id": second}))
-            gone = text_of(
-                await call("search_knowledge", {"search_term": "policy owner"})
-            )
-            check(second not in gone, gone)
+            gone = text_of(await call("search_knowledge", find_owner))
+            check(owner not in gone, gone)
             step("delete a node")
 
 

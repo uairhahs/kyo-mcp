@@ -42,6 +42,12 @@ def node_id_of(result: str) -> str:
     return re.search(r"successfully: (\S+) \(", result).group(1)
 
 
+def path_of(node_id):
+    from kyo_mcp.database import get_concept_by_id
+
+    return get_concept_by_id(node_id)["bundle_path"]
+
+
 async def make_node(title: str, **kwargs) -> str:
     return node_id_of(
         await create_kyo_node(
@@ -111,7 +117,7 @@ class TestGetKyoNode:
         b = await make_node("B")
         await link_kyo_nodes(a, b, "references")
         md = await get_kyo_node(a)
-        assert f"{a} -[references]-> {b}" in md
+        assert f"{path_of(a)} -[references]-> {path_of(b)}" in md
 
     @pytest.mark.asyncio
     async def test_turtle(self):
@@ -362,6 +368,8 @@ class TestSearchKnowledge:
             stale_after="2000-01-01",
         )
 
+        # Search names nodes by path.
+        verified_id, stale_draft_id = path_of(verified_id), path_of(stale_draft_id)
         by_tags = await search_knowledge(tags=["sec", "ops"])
         assert verified_id in by_tags and stale_draft_id not in by_tags
 
@@ -447,8 +455,12 @@ class TestLinks:
         a = await make_node("A")
         b = await make_node("B")
         await link_kyo_nodes(a, b, "references")
-        assert f"-> [references] {b} (B)" in await get_node_links(a, direction="out")
-        assert f"<- [references] {a} (A)" in await get_node_links(b, direction="in")
+        assert f"-> [references] {path_of(b)} (B)" in await get_node_links(
+            a, direction="out"
+        )
+        assert f"<- [references] {path_of(a)} (A)" in await get_node_links(
+            b, direction="in"
+        )
         await unlink_kyo_nodes(a, b)
         assert "no out links" in await get_node_links(a, direction="out")
 
@@ -479,6 +491,7 @@ class TestLinks:
         await link_kyo_nodes(b, c, "derives_from")
         await link_kyo_nodes(d, a, "references")
         text = await get_neighborhood(a)
+        a, b, c, d = (path_of(n) for n in (a, b, c, d))
         assert "3 node(s) within 2 link(s)" in text
         hop1, hop2 = text.split("Hop 2:")
         assert f"{a} -[references]-> {b} (B)" in hop1
@@ -664,12 +677,54 @@ class TestResourcesAndPrompts:
         tagged = await make_node("Tagged Decision", tags=["borealis"])
         result = await mcp.get_prompt("project_briefing", {"project": "borealis"})
         text = result.messages[0].content.text
-        assert "tagged `borealis`" in text and tagged in text
+        assert "tagged `borealis`" in text and path_of(tagged) in text
 
         untagged = await make_node("Notes on Torii setup")
         result = await mcp.get_prompt("project_briefing", {"project": "torii"})
         text = result.messages[0].content.text
-        assert "matching `torii`" in text and untagged in text
+        assert "matching `torii`" in text and path_of(untagged) in text
+
+
+class TestNodesByPath:
+    """Tools take the path that search shows, as well as the id."""
+
+    async def test_read_update_and_link(self):
+        a, b = await make_node("Use Postgres"), await make_node("Data store")
+        for name in ("concept/use-postgres", "/concept/use-postgres.md", a):
+            assert "title: Use Postgres" in await get_kyo_node(name)
+        parts = await get_kyo_node(a, sections=[])
+        assert "ID: `concept/use-postgres`" in parts and a not in parts
+        assert a in await update_kyo_node("concept/use-postgres", tags=["db"])
+        await link_kyo_nodes("concept/use-postgres", "concept/data-store", "references")
+        assert "Data store" in await get_node_links(a, direction="out")
+        await update_kyo_node(
+            a, status="deprecated", superseded_by="concept/data-store"
+        )
+        assert "Data store" in await search_knowledge("postgres", current_only=True)
+        third = await make_node("Third", links=[{"target_id": "concept/data-store"}])
+        assert "Data store" in await get_node_links(third, direction="out")
+        assert b in await delete_kyo_node("concept/data-store", local_only=True)
+
+    async def test_a_file_at_the_root_added_just_now(self):
+        from kyo_mcp import store
+
+        await make_node("Other")
+        file = store.bundle_dir() / "plain.md"
+        file.write_text("---\ntype: note\ntitle: Plain\n---\n")
+        assert "title: Plain" in await get_kyo_node("plain")
+
+    async def test_an_unknown_path_is_reported(self):
+        with pytest.raises(ToolError, match="concept/nope not found"):
+            await get_kyo_node("concept/nope")
+
+    async def test_verify_and_cli(self, capsys):
+        from kyo_mcp.cli import run
+
+        await make_node("Use Postgres")
+        name = "concept/use-postgres"
+        assert "Human-Reviewed" in await verify_kyo_node(name, confirmed("alice"))
+        assert await run(["get_concept", name]) == 0
+        assert "Use Postgres" in capsys.readouterr().out
 
 
 class TestMoveKyoNode:
@@ -723,8 +778,8 @@ class TestLinksOnCreate:
             )
         assert write.call_count == 1
         links = await get_node_links(node, "out")
-        assert first in links and "depends_on" in links
-        assert second in links and "references" in links
+        assert path_of(first) in links and "depends_on" in links
+        assert path_of(second) in links and "references" in links
 
     async def test_an_unknown_target_creates_nothing(self):
         from kyo_mcp.database import query_catalog
@@ -806,7 +861,9 @@ class TestCloseNodesOnCreate:
         await self.fill()
         close = await make_node(self.TITLE)
         result = await self.create()
-        assert f"- {close} ({self.TITLE})" in result and result.count("\n- ") == 1
+        assert (
+            f"- {path_of(close)} ({self.TITLE})" in result and result.count("\n- ") == 1
+        )
         assert node_id_of(result) != close
 
     async def test_not_when_linked_retired_or_unrelated(self):

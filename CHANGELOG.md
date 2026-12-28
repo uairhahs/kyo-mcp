@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Search and link answers, and the notes listed at session start, name a note
+  by its path (`decision/use-postgres`) instead of its `kyo-` id, and every
+  tool accepts either. A client that shows tool calls now shows which note an
+  agent opened.
+- `search_knowledge` lists partial matches that score under half of the best
+  match by ID and title only, so an answer takes fewer tokens. `explain` still
+  shows them in full, and `search_concepts` marks them `weak_match`.
+
 ## 0.3.18 (2026-12-27)
 
 ### Fixed

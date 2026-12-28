@@ -80,6 +80,7 @@ from kyo_mcp.database import (
     get_concept_by_id,
     get_links,
     query_catalog,
+    resolve_name,
 )
 from kyo_mcp.graph import build_graph, neighborhood
 from kyo_mcp.okf_schema import (
@@ -133,6 +134,7 @@ def cmd_search_concepts(args: argparse.Namespace) -> Any:
                 final = {
                     **final,
                     "partial_match": row["partial_match"],
+                    "_score": row["_score"],
                     **({"replaces": old} if old else {}),
                 }
             if is_current_status(final.get("status")) and all(
@@ -1567,6 +1569,9 @@ async def _run_command(args: argparse.Namespace) -> int:
             cmd_sync,
         ):
             store.refresh()
+        for argument in ("node_id", "concept_id", "source_id", "target_id"):
+            if isinstance(name := getattr(args, argument, None), str):
+                setattr(args, argument, resolve_name(name))
         result = args.func(args)
         if inspect.isawaitable(result):
             result = await result
